@@ -14,7 +14,7 @@ from transcriber.constants import (
     MULTIPLE_TRANSCRIPTS_SEPARATOR,
     SUMMARY_FILENAME,
 )
-from transcriber.exception import MergeBlockedException
+from transcriber.exception import MergeBlockedException, MergeRefusedException
 from transcriber.files.metadata import AudioFileMeta
 from transcriber.files.text_file import CustomContextFile, TranscriptFile
 from transcriber.globals import is_handled_audio_file
@@ -293,10 +293,52 @@ def _write_fail_markers(source: TranscribeBundle, target: TranscribeBundle) -> N
     )
 
 
+def merge_refusal_reason(
+    source: TranscribeBundle,
+    target: TranscribeBundle,
+    *,
+    requested_by_source: bool,
+) -> str | None:
+    """Return why merging `source` into `target` would be unsafe, or None when it is safe.
+
+    This is the single merge guard: `merge_bundles` applies it, and callers that
+    plan several merges ahead (the review script) check it before the first one.
+
+    Args:
+        source: Bundle that would be removed after its contents are transferred.
+        target: Bundle that would survive.
+        requested_by_source: Whether one of the source's own commands asked for
+            this merge. Its other pending commands then come from the same
+            recording, and acting on the merged bundle is what they were spoken for.
+
+    """
+    # A merged transcript keeps only the text it has, and a bundle with a
+    # transcript is never transcribed again, so the untranscribed side's text
+    # would be lost for good.
+    untranscribed = [f"{side} {bundle}" for side, bundle in (("source", source), ("target", target)) if bundle.is_untranscribed]
+    if untranscribed:
+        return (
+            f"Merge refused: {' and '.join(untranscribed)} {'is' if len(untranscribed) == 1 else 'are'} not transcribed yet, "
+            "so the merged transcript would lack its text. "
+            "Merge again once both are transcribed."
+        )
+    # Commands are interpreted later and act on the bundle that holds them, so
+    # a source's pending "delete" or "merge with previous" would act on the
+    # whole merged bundle instead of the recording it was spoken in.
+    if not requested_by_source and source.commands and source.commands.has_commands_needing_processing():
+        return (
+            f"Merge refused: source {source} has commands not yet carried out, which would then act on the merged bundle. "
+            "Merge again once its commands are resolved."
+        )
+    return None
+
+
 def merge_bundles(
     source: TranscribeBundle,
     target: TranscribeBundle,
     bundles_cache: BundleCache,
+    *,
+    requested_by_source: bool = False,
 ) -> TranscribeBundle:
     """Merge one explicitly selected source bundle into a target bundle.
 
@@ -304,9 +346,15 @@ def merge_bundles(
         source: Bundle that will be removed after its contents are transferred.
         target: Bundle that survives and receives the source contents.
         bundles_cache: Loaded bundles indexed by persistent ID.
+        requested_by_source: Whether one of the source's own commands asked for
+            this merge (see `merge_refusal_reason`).
 
     Returns:
         The surviving target bundle.
+
+    Raises:
+        MergeRefusedException: The merge would lose text or misdirect commands;
+            nothing was changed.
 
     Side effects / merge policy:
         - Audio, transcript, commands and transcript-model metadata are merged into
@@ -328,6 +376,10 @@ def merge_bundles(
     if source.bundle_id == target.bundle_id:
         msg = f"Cannot merge bundle {source.bundle_id} into itself"
         raise ValueError(msg)
+
+    if reason := merge_refusal_reason(source, target, requested_by_source=requested_by_source):
+        logger.error(reason)
+        raise MergeRefusedException(reason)
 
     logger.info(f"Merging explicitly selected source {source} into target {target}")
 

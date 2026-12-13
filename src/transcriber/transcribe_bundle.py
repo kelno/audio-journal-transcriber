@@ -81,6 +81,15 @@ class TranscribeBundle:
         """Return the bundle's immutable, persisted logical identity."""
         return self.metadata.bundle_id
 
+    @property
+    def is_untranscribed(self) -> bool:
+        """Whether the bundle holds audio that no transcript covers yet.
+
+        A bundle with a transcript is never transcribed again, so such a bundle
+        must not take part in a merge: the merged transcript would lack its text for good.
+        """
+        return bool(self.source_audios) and self.transcript is None
+
     @override
     def __str__(self) -> str:
         name = self.bundle_name if len(self.bundle_name) < 30 else f"{self.bundle_name[:27]}..."

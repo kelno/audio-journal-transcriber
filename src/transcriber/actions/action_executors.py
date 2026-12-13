@@ -5,13 +5,22 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from transcriber.actions.action import BundleTarget, DeleteAction, MergeAction, SetTitleAction
-from transcriber.actions.action_request import ActionEffects, ActionError, ActionFailed, ActionResult, ActionSucceeded
+from transcriber.actions.action_request import (
+    ActionEffects,
+    ActionError,
+    ActionFailed,
+    ActionResult,
+    ActionSucceeded,
+    CommandActionOrigin,
+)
 from transcriber.bundle_title import BundleTitleState
 from transcriber.commands.command_handlers import delete_bundle, merge_bundles
+from transcriber.exception import MergeRefusedException
 from transcriber.logger import logger
 
 if TYPE_CHECKING:
     from transcriber.actions.action import Action
+    from transcriber.actions.action_request import ActionOrigin
     from transcriber.transcribe_bundle import BundleCache, TranscribeBundle
 
 
@@ -27,11 +36,12 @@ class BundleActionExecutor:
         """
         self._bundle_cache: BundleCache = bundle_cache
 
-    def execute(self, action: Action, /) -> ActionResult:
+    def execute(self, action: Action, origin: ActionOrigin, /) -> ActionResult:
         """Dispatch a supported action to its sole mutation implementation.
 
         Args:
             action: Immutable intent to apply to the loaded bundle state.
+            origin: Who asked for the action.
 
         Returns:
             The terminal outcome and scheduler-visible bundle effects.
@@ -39,21 +49,23 @@ class BundleActionExecutor:
         """
         match action:
             case MergeAction():
-                return self._execute_merge(action)
+                return self._execute_merge(action, origin)
             case DeleteAction():
                 return self._execute_delete(action)
             case SetTitleAction():
                 return self._execute_set_title(action)
 
-    def _execute_merge(self, action: MergeAction) -> ActionResult:
+    def _execute_merge(self, action: MergeAction, origin: ActionOrigin) -> ActionResult:
         """Resolve and merge two bundles without recreating command logic.
 
         Args:
             action: Source identity and target-selection rule to apply.
+            origin: Who asked for the merge.
 
         Returns:
             Success with changed/removed bundle effects, or a bounded failure
-            when the source or an eligible target no longer exists.
+            when the source or an eligible target no longer exists, or when the
+            merge guard refuses the merge.
 
         """
         source = self._bundle_cache.get(action.source_bundle_id)
@@ -73,7 +85,18 @@ class BundleActionExecutor:
             f"{source}: Merge target selected -> {target}, gap = {gap_hours:.1f}h "
             f"(merge window: {source.config.general.merge_max_hours:.1f}h)",
         )
-        merge_bundles(source=source, target=target, bundles_cache=self._bundle_cache)
+        requested_by_source = isinstance(origin, CommandActionOrigin) and origin.bundle_id == source.bundle_id
+        try:
+            merge_bundles(
+                source=source,
+                target=target,
+                bundles_cache=self._bundle_cache,
+                requested_by_source=requested_by_source,
+            )
+        except MergeRefusedException as refusal:
+            # Nothing changed, so this is a plain failure: the bundles stay apart
+            # and can be merged by hand once the refusal's cause is gone.
+            return ActionFailed(error=ActionError(code="merge_refused", message=str(refusal)))
         return ActionSucceeded(
             effects=ActionEffects(
                 changed_bundle_ids=(target.bundle_id,),

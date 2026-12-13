@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+import pytest
+
 from scripts.review_merge_candidates import (
     NO_TRANSCRIPT_TEXT,
     commit_merge_plan,
@@ -186,3 +188,20 @@ def test_commit_merge_plan_retains_first_and_follows_transcript_order(
     assert reloaded.transcript.text == MULTIPLE_TRANSCRIPTS_SEPARATOR.join(
         ("third transcript", "first transcript", "second transcript"),
     )
+
+
+def test_commit_merge_plan_refuses_an_untranscribed_bundle_before_any_merge(
+    fake_fs: FakeFileSystemService,
+    transcribe_bundle_factory: TranscribeBundleFactory,
+) -> None:
+    """A refusal halfway through would leave the plan half merged, so it is checked before the first merge."""
+    first = transcribe_bundle_factory("first", "first.mp3", transcript_text="first transcript")
+    second = transcribe_bundle_factory("second", "second.mp3", transcript_text="second transcript")
+    third = transcribe_bundle_factory("third", "third.mp3")
+    bundle_cache = _bundle_cache(first, second, third)
+
+    with pytest.raises(RuntimeError, match="not transcribed yet"):
+        commit_merge_plan([first, second, third], bundle_cache, output=lambda _message: None)
+
+    assert set(bundle_cache) == {first.bundle_id, second.bundle_id, third.bundle_id}
+    assert all(fake_fs.directory_exists(bundle.get_bundle_dir()) for bundle in (first, second, third))

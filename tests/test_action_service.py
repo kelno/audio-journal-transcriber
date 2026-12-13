@@ -14,6 +14,7 @@ from transcriber.actions.action_request import (
     ActionEffects,
     ActionError,
     ActionFailed,
+    ActionOrigin,
     ActionRequest,
     ActionResult,
     ActionSucceeded,
@@ -72,10 +73,12 @@ class FakeActionExecutor:
         self.exception: Exception | None = exception
         self.on_execute: Callable[[], None] | None = on_execute
         self.actions: list[Action] = []
+        self.origins: list[ActionOrigin] = []
 
-    def execute(self, action: Action, /) -> ActionResult:
-        """Record the action, run the hook, then raise or return as configured."""
+    def execute(self, action: Action, origin: ActionOrigin, /) -> ActionResult:
+        """Record the action and its origin, run the hook, then raise or return as configured."""
         self.actions.append(action)
+        self.origins.append(origin)
         if self.on_execute is not None:
             self.on_execute()
         if self.exception is not None:

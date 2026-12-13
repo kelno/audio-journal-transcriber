@@ -80,6 +80,7 @@ class TestSetTitleCommand:
         target = transcribe_bundle_factory(
             bundle_name="2025-01-15_target",
             audio_filename="Recording 20250115100000.mp3",
+            transcript_text="transcribed",
             bundle_date=target_date,
         )
         first_title = "set the title to Draft title"
@@ -88,6 +89,7 @@ class TestSetTitleCommand:
         source = transcribe_bundle_factory(
             bundle_name="2025-01-15_source",
             audio_filename="Recording 20250115120000.mp3",
+            transcript_text="transcribed",
             bundle_date=target_date + timedelta(hours=2),
             commands=[first_title, merge, final_title],
         )

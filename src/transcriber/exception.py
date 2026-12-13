@@ -102,6 +102,15 @@ class MergeBlockedException(AudioTranscriberException):
 
 
 @final
+class MergeRefusedException(AudioTranscriberException):
+    """A merge was refused before changing anything, because it would lose text or misdirect commands.
+
+    Unlike ``MergeBlockedException``, nothing is left in an unsafe state: both
+    bundles are untouched, so the merge can be asked for again once its cause is gone.
+    """
+
+
+@final
 class EmptyChatClientAnswerException(AudioTranscriberException):
     """Chat client returned an empty answer."""
 

@@ -58,8 +58,12 @@ def _read_utc_clock(clock: UtcClock) -> datetime:
 class ActionExecutor(Protocol):
     """Apply one typed action and report its terminal outcome."""
 
-    def execute(self, action: Action, /) -> ActionResult:
-        """Execute an action synchronously without managing request lifecycle."""
+    def execute(self, action: Action, origin: ActionOrigin, /) -> ActionResult:
+        """Execute an action synchronously without managing request lifecycle.
+
+        The origin lets an action that depends on who asked (a merge asked for by
+        the source's own command) apply the rule that fits.
+        """
         ...
 
 
@@ -195,7 +199,7 @@ class ActionProcessor:
         self._store.update(running)
 
         try:
-            result = self._executor.execute(running.action)
+            result = self._executor.execute(running.action, running.origin)
         except Exception:
             _LOGGER.exception(
                 "Unexpected error while executing action request %s (%s)",

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from transcriber.audio_service import RealAudioService
-from transcriber.commands.command_handlers import merge_bundles
+from transcriber.commands.command_handlers import merge_bundles, merge_refusal_reason
 from transcriber.config import TranscribeConfig
 from transcriber.constants import MERGE_FAILED_FILENAME
 from transcriber.files.file_system import RealFileSystemService
@@ -415,6 +415,19 @@ def _preflight_merge_plan(ordered_bundles: Sequence[TranscribeBundle], bundles_c
             if not bundle.fs_service.file_exists(audio_path):
                 msg = f"Audio file no longer exists: {audio_path}"
                 raise FileNotFoundError(msg)
+
+    _preflight_merge_guard(ordered_bundles)
+
+
+def _preflight_merge_guard(ordered_bundles: Sequence[TranscribeBundle]) -> None:
+    """Apply the merge guard to every merge of the plan before the first one.
+
+    The guard runs again in each merge, but a refusal there would stop the plan halfway.
+    """
+    target = ordered_bundles[0]
+    for source in ordered_bundles[1:]:
+        if reason := merge_refusal_reason(source, target, requested_by_source=False):
+            raise RuntimeError(reason)
 
 
 def commit_merge_plan(

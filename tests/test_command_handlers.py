@@ -6,16 +6,16 @@ import pytest
 from tests.bundle_fixtures import TranscribeBundleFactory
 from tests.fake_audio_service import FakeAudioService
 from tests.fake_file_system import FakeFileSystemService
-from transcriber.actions.action import MergeAction, PreviousBundleTarget, SetTitleAction
+from transcriber.actions.action import BundleTarget, MergeAction, PreviousBundleTarget, SetTitleAction
 from transcriber.actions.action_executors import BundleActionExecutor
-from transcriber.actions.action_request import ActionFailed, ActionResult
+from transcriber.actions.action_request import ActionFailed, ActionResult, CommandActionOrigin, HttpActionOrigin
 from transcriber.bundle_title import BundleTitleState
 from transcriber.commands.command import Command
 from transcriber.commands.command_handlers import merge_bundles
 from transcriber.commands.command_resolution import MigratedCommandResolution
 from transcriber.config import TranscribeConfig
 from transcriber.constants import ARCHIVED_AUDIO_FILENAME, MERGE_FAILED_FILENAME, MULTIPLE_TRANSCRIPTS_SEPARATOR, TRANSCRIPT_FILENAME
-from transcriber.exception import MergeBlockedException
+from transcriber.exception import MergeBlockedException, MergeRefusedException
 from transcriber.transcribe_bundle import TranscribeBundle
 
 
@@ -36,7 +36,7 @@ def _execute_previous_merge(
     source: TranscribeBundle,
     _config: TranscribeConfig,
     bundle_cache: dict[str, TranscribeBundle],
-    _command: Command,
+    command: Command,
 ) -> ActionResult:
     """Exercise the production action boundary used by a voice merge command."""
     return BundleActionExecutor(bundle_cache).execute(
@@ -44,6 +44,7 @@ def _execute_previous_merge(
             source_bundle_id=source.bundle_id,
             target=PreviousBundleTarget(),
         ),
+        CommandActionOrigin(bundle_id=source.bundle_id, command_id=command.id),
     )
 
 
@@ -61,7 +62,8 @@ class TestMergeActionExecutor:
             audio_filename="Recording 20250115090000.mp3",
             bundle_date=datetime(2025, 1, 15, 9, tzinfo=fake_config.general.timezone),
             transcript_text="source transcript",
-            commands=["leave this unexecuted"],
+            commands=["already carried out"],
+            commands_resolved=True,
         )
         target = transcribe_bundle_factory(
             bundle_name="2025-01-15_newer-target",
@@ -93,7 +95,7 @@ class TestMergeActionExecutor:
         assert reloaded.summary is None
         assert reloaded.metadata.bundle_title_state is BundleTitleState.PENDING
         assert reloaded.commands is not None
-        assert reloaded.commands.commands[0].resolution is None
+        assert reloaded.commands.commands[0].is_resolved
 
     def test_merge_dedupes_commands_with_same_id(
         self,
@@ -106,12 +108,14 @@ class TestMergeActionExecutor:
         previous_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename="Recording 20250115010000.mp3",
+            transcript_text="transcribed",
             commands=["shared", "only previous"],
         )
         previous_bundle.metadata.bundle_title_state = BundleTitleState.GENERATED
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_meeting",
             audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcribed",
             commands=["shared", "only current"],
         )
 
@@ -271,12 +275,14 @@ class TestMergeActionExecutor:
         previous_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename=audio_filename,
+            transcript_text="transcribed",
             bundle_date=datetime(2025, 1, 15, 8, tzinfo=fake_config.general.timezone),
             transcript_model_used="target-model",
         )
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_current",
             audio_filename=audio_filename,
+            transcript_text="transcribed",
             bundle_date=datetime(2025, 1, 15, 9, tzinfo=fake_config.general.timezone),
             transcript_model_used="source-model",
             commands=["merge"],
@@ -313,11 +319,13 @@ class TestMergeActionExecutor:
         previous_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename="Recording 20250115080000.mp3",
+            transcript_text="transcribed",
             bundle_date=datetime(2025, 1, 15, 8, tzinfo=fake_config.general.timezone),
         )
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_current",
             audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcribed",
             bundle_date=datetime(2025, 1, 15, 9, tzinfo=fake_config.general.timezone),
             commands=["merge"],
         )
@@ -405,11 +413,13 @@ class TestMergeActionExecutor:
         previous_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename="Recording 20250115080000.mp3",
+            transcript_text="transcribed",
             bundle_date=datetime(2025, 1, 15, 8, tzinfo=fake_config.general.timezone),
         )
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_current",
             audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcribed",
             bundle_date=datetime(2025, 1, 15, 9, tzinfo=fake_config.general.timezone),
             commands=["merge"],
         )
@@ -441,11 +451,13 @@ class TestMergeActionExecutor:
         previous_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename="Recording 20250115080000.mp3",
+            transcript_text="transcribed",
             bundle_date=datetime(2025, 1, 15, 8, tzinfo=fake_config.general.timezone),
         )
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_current",
             audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcribed",
             bundle_date=datetime(2025, 1, 15, 9, tzinfo=fake_config.general.timezone),
             commands=["merge"],
         )
@@ -664,123 +676,164 @@ class TestMergeActionExecutor:
         assert previous_model in merged_models
         assert current_model in merged_models
 
-    def test_merge_keeps_previous_transcript_when_current_has_none(
+    @pytest.mark.parametrize(
+        ("source_transcribed", "target_transcribed"),
+        [(True, False), (False, True), (False, False)],
+        ids=["target-untranscribed", "source-untranscribed", "neither-transcribed"],
+    )
+    def test_voice_merge_is_refused_while_a_side_is_untranscribed(
+        self,
+        fake_config: TranscribeConfig,
+        fake_fs: FakeFileSystemService,
+        transcribe_bundle_factory: TranscribeBundleFactory,
+        source_transcribed: bool,
+        target_transcribed: bool,
+    ) -> None:
+        """A merged transcript would lack the untranscribed side's text for good, so nothing is merged."""
+        previous_bundle = transcribe_bundle_factory(
+            bundle_name="2025-01-15_previous",
+            audio_filename="Recording 20250115010000.mp3",
+            transcript_text="previous transcript" if target_transcribed else None,
+        )
+        current_bundle = transcribe_bundle_factory(
+            bundle_name="2025-01-15_meeting",
+            audio_filename="Recording 20250115090000.mp3",
+            transcript_text="merge with previous" if source_transcribed else None,
+            commands=["merge"],
+        )
+        assert current_bundle.commands
+        bundle_cache = _bundle_cache(current_bundle, previous_bundle)
+
+        result = _execute_previous_merge(current_bundle, fake_config, bundle_cache, current_bundle.commands.commands[0])
+
+        assert isinstance(result, ActionFailed)
+        assert result.error.code == "merge_refused"
+        assert set(bundle_cache) == {current_bundle.bundle_id, previous_bundle.bundle_id}
+        for bundle in (previous_bundle, current_bundle):
+            bundle_dir = bundle.get_bundle_dir()
+            assert fake_fs.file_exists(bundle.source_audios[0])
+            assert not fake_fs.file_exists(bundle_dir / MERGE_FAILED_FILENAME)
+        assert fake_fs.file_exists(previous_bundle.get_bundle_dir() / TRANSCRIPT_FILENAME) is target_transcribed
+        assert not fake_fs.file_exists(previous_bundle.get_bundle_dir() / "Recording 20250115090000.mp3")
+
+    def test_explicit_merge_is_refused_while_a_side_is_untranscribed(
+        self,
+        transcribe_bundle_factory: TranscribeBundleFactory,
+    ) -> None:
+        """Merges from the HTTP API or the review script go through the same guard."""
+        source = transcribe_bundle_factory(
+            bundle_name="2025-01-15_source",
+            audio_filename="Recording 20250115090000.mp3",
+            transcript_text="source transcript",
+        )
+        target = transcribe_bundle_factory(
+            bundle_name="2025-01-15_target",
+            audio_filename="Recording 20250115010000.mp3",
+        )
+        bundle_cache = _bundle_cache(source, target)
+
+        with pytest.raises(MergeRefusedException, match="target"):
+            merge_bundles(source, target, bundle_cache)
+
+        assert source.bundle_id in bundle_cache
+        assert source.transcript is not None
+        assert target.transcript is None
+
+    def test_merge_of_a_bundle_whose_audio_was_archived_is_allowed(
         self,
         fake_config: TranscribeConfig,
         fake_fs: FakeFileSystemService,
         fake_audio_service: FakeAudioService,
         transcribe_bundle_factory: TranscribeBundleFactory,
     ) -> None:
-        """Verify previous transcript is preserved when current bundle has no transcript."""
-        previous_transcript_text = "previous transcript"
-        previous_bundle = transcribe_bundle_factory(
-            bundle_name="2025-01-15_previous",
+        """A bundle with no audio left has no text to lose, so the guard lets it merge."""
+        target = transcribe_bundle_factory(
+            bundle_name="2025-01-15_target",
             audio_filename="Recording 20250115010000.mp3",
-            transcript_text=previous_transcript_text,
         )
-        current_bundle = transcribe_bundle_factory(
-            bundle_name="2025-01-15_meeting",
+        fake_fs.delete_file(target.source_audios[0])
+        target.source_audios = []
+        source = transcribe_bundle_factory(
+            bundle_name="2025-01-15_source",
             audio_filename="Recording 20250115090000.mp3",
-            commands=["merge"],
+            transcript_text="source transcript",
         )
-        assert current_bundle.commands
-        bundle_cache = _bundle_cache(current_bundle, previous_bundle)
 
-        previous_bundle_dir = previous_bundle.get_bundle_dir()
-        current_bundle_dir = current_bundle.get_bundle_dir()
-
-        _execute_previous_merge(current_bundle, fake_config, bundle_cache, current_bundle.commands.commands[0])
-
-        assert not fake_fs.directory_exists(current_bundle_dir)
+        merge_bundles(source, target, _bundle_cache(source, target))
 
         merged_bundle = TranscribeBundle.from_existing_directory(
-            existing_dir=previous_bundle_dir,
+            existing_dir=target.get_bundle_dir(),
             config=fake_config,
             fs_service=fake_fs,
             audio_service=fake_audio_service,
         )
-
-        # Previous transcript is kept as-is, no separator injected, no data loss.
         assert merged_bundle.transcript is not None
-        assert merged_bundle.transcript.text == previous_transcript_text
+        assert merged_bundle.transcript.text == "source transcript"
         assert MULTIPLE_TRANSCRIPTS_SEPARATOR not in merged_bundle.transcript.text
 
-    def test_merge_promotes_current_transcript_when_previous_has_none(
+    def test_explicit_merge_is_refused_while_the_source_has_pending_commands(
+        self,
+        fake_fs: FakeFileSystemService,
+        transcribe_bundle_factory: TranscribeBundleFactory,
+    ) -> None:
+        """A source's pending "delete" would otherwise act on the whole merged bundle."""
+        target = transcribe_bundle_factory(
+            bundle_name="2025-01-15_target",
+            audio_filename="Recording 20250115010000.mp3",
+            transcript_text="target transcript",
+        )
+        source = transcribe_bundle_factory(
+            bundle_name="2025-01-15_source",
+            audio_filename="Recording 20250115090000.mp3",
+            transcript_text="source transcript, delete this",
+            commands=["delete this"],
+        )
+        bundle_cache = _bundle_cache(source, target)
+
+        result = BundleActionExecutor(bundle_cache).execute(
+            MergeAction(source_bundle_id=source.bundle_id, target=BundleTarget(bundle_id=target.bundle_id)),
+            HttpActionOrigin(),
+        )
+
+        assert isinstance(result, ActionFailed)
+        assert result.error.code == "merge_refused"
+        assert "commands" in result.error.message
+        assert fake_fs.directory_exists(source.get_bundle_dir())
+        assert source.bundle_id in bundle_cache
+
+    def test_voice_merge_carries_the_sources_other_pending_commands(
         self,
         fake_config: TranscribeConfig,
         fake_fs: FakeFileSystemService,
         fake_audio_service: FakeAudioService,
         transcribe_bundle_factory: TranscribeBundleFactory,
     ) -> None:
-        """Verify current transcript is promoted when previous bundle has no transcript."""
-        current_transcript_text = "current transcript"
-        previous_bundle = transcribe_bundle_factory(
+        """Commands spoken with the merge were meant for the merged bundle, so they follow it."""
+        target = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename="Recording 20250115010000.mp3",
+            transcript_text="previous transcript",
         )
-        current_bundle = transcribe_bundle_factory(
+        source = transcribe_bundle_factory(
             bundle_name="2025-01-15_meeting",
             audio_filename="Recording 20250115090000.mp3",
-            transcript_text=current_transcript_text,
-            commands=["merge"],
+            transcript_text="merge with previous, title it planning",
+            commands=["merge with previous", "title it planning"],
         )
-        assert current_bundle.commands
-        bundle_cache = _bundle_cache(current_bundle, previous_bundle)
+        assert source.commands
+        bundle_cache = _bundle_cache(source, target)
 
-        previous_bundle_dir = previous_bundle.get_bundle_dir()
-        current_bundle_dir = current_bundle.get_bundle_dir()
+        result = _execute_previous_merge(source, fake_config, bundle_cache, source.commands.commands[0])
 
-        _execute_previous_merge(current_bundle, fake_config, bundle_cache, current_bundle.commands.commands[0])
-
-        assert not fake_fs.directory_exists(current_bundle_dir)
-
+        assert not isinstance(result, ActionFailed)
         merged_bundle = TranscribeBundle.from_existing_directory(
-            existing_dir=previous_bundle_dir,
+            existing_dir=target.get_bundle_dir(),
             config=fake_config,
             fs_service=fake_fs,
             audio_service=fake_audio_service,
         )
-
-        # Current transcript is carried over (previously this would have been lost).
-        assert merged_bundle.transcript is not None
-        assert merged_bundle.transcript.text == current_transcript_text
-        assert MULTIPLE_TRANSCRIPTS_SEPARATOR not in merged_bundle.transcript.text
-
-    def test_merge_has_no_transcript_when_neither_bundle_has_one(
-        self,
-        fake_config: TranscribeConfig,
-        fake_fs: FakeFileSystemService,
-        fake_audio_service: FakeAudioService,
-        transcribe_bundle_factory: TranscribeBundleFactory,
-    ) -> None:
-        """Verify merged bundle has no transcript when neither source has one."""
-        previous_bundle = transcribe_bundle_factory(
-            bundle_name="2025-01-15_previous",
-            audio_filename="Recording 20250115010000.mp3",
-        )
-        current_bundle = transcribe_bundle_factory(
-            bundle_name="2025-01-15_meeting",
-            audio_filename="Recording 20250115090000.mp3",
-            commands=["merge"],
-        )
-        assert current_bundle.commands
-        bundle_cache = _bundle_cache(current_bundle, previous_bundle)
-
-        previous_bundle_dir = previous_bundle.get_bundle_dir()
-        current_bundle_dir = current_bundle.get_bundle_dir()
-
-        _execute_previous_merge(current_bundle, fake_config, bundle_cache, current_bundle.commands.commands[0])
-
-        assert not fake_fs.directory_exists(current_bundle_dir)
-
-        merged_bundle = TranscribeBundle.from_existing_directory(
-            existing_dir=previous_bundle_dir,
-            config=fake_config,
-            fs_service=fake_fs,
-            audio_service=fake_audio_service,
-        )
-
-        assert merged_bundle.transcript is None
+        assert merged_bundle.commands is not None
+        assert [command.text for command in merged_bundle.commands.commands] == ["merge with previous", "title it planning"]
 
     def test_merge_copies_source_commands_when_target_has_none(
         self,
@@ -793,10 +846,12 @@ class TestMergeActionExecutor:
         previous_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename="Recording 20250115010000.mp3",
+            transcript_text="transcribed",
         )
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_meeting",
             audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcribed",
             commands=["merge", "do something"],
         )
         assert current_bundle.commands
@@ -864,10 +919,12 @@ class TestMergeActionExecutor:
         previous_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename="Recording 20250115010000.mp3",
+            transcript_text="transcribed",
         )
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_meeting",
             audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcribed",
             commands=["merge"],
         )
         assert current_bundle.commands
@@ -931,10 +988,12 @@ class TestMergeActionExecutor:
         previous_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_previous",
             audio_filename="Recording 20250115010000.mp3",
+            transcript_text="transcribed",
         )
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_meeting",
             audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcribed",
             commands=["merge"],
         )
         assert current_bundle.commands
@@ -963,6 +1022,7 @@ class TestMergeActionExecutor:
         newer_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_later",
             audio_filename="Recording 20250115120000.mp3",
+            transcript_text="transcribed",
             commands=["merge"],
         )
         assert newer_bundle.commands
@@ -1084,11 +1144,13 @@ class TestMergeActionExecutor:
         target = transcribe_bundle_factory(
             bundle_name="2025-01-15_manual-target",
             audio_filename="Recording 20250115010000.mp3",
+            transcript_text="transcribed",
         )
         target.metadata.bundle_title_state = BundleTitleState.MANUAL
         source = transcribe_bundle_factory(
             bundle_name="2025-01-15_source",
             audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcribed",
             commands=["merge"],
         )
         assert source.commands is not None
@@ -1123,6 +1185,7 @@ class TestSetTitleActionExecutor:
                 bundle_id=bundle.bundle_id,
                 title="  Quarterly / Planning  ",
             ),
+            HttpActionOrigin(),
         )
 
         assert bundle.bundle_name.endswith("Quarterly Planning")
