@@ -25,7 +25,6 @@ from transcriber.commands.command_handlers import merge_bundles
 from transcriber.config import TranscribeConfig
 from transcriber.constants import MERGE_FAILED_FILENAME
 from transcriber.files.file_system import RealFileSystemService
-from transcriber.files.text_file import TranscriptFile
 from transcriber.transcribe_bundle import BundleCache, TranscribeBundle
 
 DEFAULT_MAX_GAP_HOURS = 2.0
