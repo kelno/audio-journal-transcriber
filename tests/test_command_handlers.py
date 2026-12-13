@@ -835,6 +835,72 @@ class TestMergeActionExecutor:
         assert merged_bundle.commands is not None
         assert [command.text for command in merged_bundle.commands.commands] == ["merge with previous", "title it planning"]
 
+    def test_merge_bundles_refuses_a_self_merge(
+        self,
+        fake_fs: FakeFileSystemService,
+        transcribe_bundle_factory: TranscribeBundleFactory,
+    ) -> None:
+        """A self-merge would delete the bundle's own folder after merging it into itself."""
+        bundle = transcribe_bundle_factory(
+            bundle_name="2025-01-15_bundle",
+            audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcript",
+        )
+        bundle_cache = _bundle_cache(bundle)
+
+        with pytest.raises(ValueError, match="into itself"):
+            merge_bundles(bundle, bundle, bundle_cache)
+
+        assert fake_fs.directory_exists(bundle.get_bundle_dir())
+        assert not fake_fs.file_exists(bundle.get_bundle_dir() / MERGE_FAILED_FILENAME)
+        assert bundle.bundle_id in bundle_cache
+
+    def test_executor_finds_no_target_when_the_explicit_target_is_the_source(
+        self,
+        fake_fs: FakeFileSystemService,
+        transcribe_bundle_factory: TranscribeBundleFactory,
+    ) -> None:
+        """An explicit target equal to the source is not an eligible target."""
+        bundle = transcribe_bundle_factory(
+            bundle_name="2025-01-15_bundle",
+            audio_filename="Recording 20250115090000.mp3",
+            transcript_text="transcript",
+        )
+        bundle_cache = _bundle_cache(bundle)
+
+        result = BundleActionExecutor(bundle_cache).execute(
+            MergeAction(source_bundle_id=bundle.bundle_id, target=BundleTarget(bundle_id=bundle.bundle_id)),
+            HttpActionOrigin(),
+        )
+
+        assert isinstance(result, ActionFailed)
+        assert result.error.code == "target_not_found"
+        assert fake_fs.directory_exists(bundle.get_bundle_dir())
+
+    def test_previous_bundle_is_never_the_source_itself(
+        self,
+        fake_config: TranscribeConfig,
+        transcribe_bundle_factory: TranscribeBundleFactory,
+    ) -> None:
+        """The chronological search skips any bundle carrying the source's identity, even an earlier one."""
+        bundle = transcribe_bundle_factory(
+            bundle_name="2025-01-15_bundle",
+            audio_filename="Recording 20250115090000.mp3",
+            bundle_date=datetime(2025, 1, 15, 9, tzinfo=fake_config.general.timezone),
+            transcript_text="transcript",
+        )
+        # An earlier stale view of the same bundle (same identity), which the
+        # date check alone would accept as the previous bundle.
+        earlier_view = transcribe_bundle_factory(
+            bundle_name="2025-01-15_earlier-view",
+            audio_filename="Recording 20250115080000.mp3",
+            bundle_date=datetime(2025, 1, 15, 8, tzinfo=fake_config.general.timezone),
+            transcript_text="transcript",
+            bundle_id=bundle.bundle_id,
+        )
+
+        assert TranscribeBundle.find_previous_bundle(bundle, [bundle, earlier_view]) is None
+
     def test_merge_copies_source_commands_when_target_has_none(
         self,
         fake_config: TranscribeConfig,
