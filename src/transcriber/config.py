@@ -96,27 +96,29 @@ if not default_toml_file.exists():
     error_msg = f"Default configuration file not found: {default_toml_file}"
     raise FileNotFoundError(error_msg)
 
+# Looked up in the current working directory
+CUSTOM_TOML_FILE = Path("config.custom.toml")
+
+
 class TranscribeConfig(BaseSettings):
     """All settings for the transcriber.
 
-    Values come from `config.default.toml` and `config.custom.toml` files and are
-    automatically overridden by environment variables prefixed with `TRANSCRIBER_`
-    using `__` as a nested delimiter.
+    Values come from the packaged `config.default.toml`, environment variables prefixed
+    with `TRANSCRIBER_` (using `__` as a nested delimiter) and `config.custom.toml`.
+    The hand-edited file has the last word, so a deployment can manage its settings
+    through the environment without overriding what was set by hand.
 
     Priority (highest to lowest):
-    1. Environment variables (TRANSCRIBER_*)
-    2. TOML files in config directory
-    3. Default values in model
+    1. `config.custom.toml` in the working directory
+    2. Environment variables (TRANSCRIBER_*)
+    3. The packaged `config.default.toml`
+    4. Default values in model
     """
 
     model_config : ClassVar[SettingsConfigDict] = SettingsConfigDict(
         env_prefix="TRANSCRIBER_",
         env_nested_delimiter="__",
         extra="forbid",
-        toml_file=[
-            default_toml_file,
-            "config.custom.toml",  # from current working directory
-        ],
     )
 
     general: GeneralConfig
@@ -136,14 +138,15 @@ class TranscribeConfig(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         """Customize the sources for settings.
 
-        Default order is init_settings, env_settings, dotenv_settings, file_secret_settings.
+        Earlier sources win: the custom TOML comes before the environment, the packaged defaults after it.
         """
         return (
             init_settings,
+            TomlConfigSettingsSource(settings_cls, toml_file=CUSTOM_TOML_FILE),
             env_settings,
             dotenv_settings,
             file_secret_settings,
-            TomlConfigSettingsSource(settings_cls),
+            TomlConfigSettingsSource(settings_cls, toml_file=default_toml_file),
         )
 
     def get_min_audio_length_seconds(self) -> float | None:

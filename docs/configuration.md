@@ -2,8 +2,8 @@
 
 Audio Journal Transcriber reads its settings from TOML files and environment variables. Configuration is loaded with the following priority, from highest to lowest:
 
-1. Environment variables prefixed with `TRANSCRIBER_`.
-2. `config.custom.toml` in the process working directory.
+1. `config.custom.toml` in the process working directory.
+2. Environment variables prefixed with `TRANSCRIBER_`.
 3. The packaged `config.default.toml`.
 
 Only overrides belong in `config.custom.toml`; defaults should remain in the packaged file. Use [`config.custom.toml.example`](config.custom.toml.example) as a starting point. From the repository root:
@@ -82,4 +82,4 @@ TRANSCRIBER_AUDIO__MODEL=your-transcription-model
 TRANSCRIBER_AUDIO__STREAM=true
 ```
 
-Environment variables override the matching TOML values, so the two mechanisms can be combined. This is useful for mounting a non-secret configuration file into a container while injecting credentials through its environment.
+Environment variables override the packaged defaults, and `config.custom.toml` overrides both. A deployment can therefore manage its settings and credentials through the environment, while a value set by hand in `config.custom.toml` always wins.
