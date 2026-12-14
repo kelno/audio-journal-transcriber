@@ -11,7 +11,7 @@ from openai import OpenAI
 
 from transcriber.config import AudioConfig, TextConfig
 from transcriber.exception import TranscriptionRequestException
-from transcriber.logger import logger
+from transcriber.logger import TRACE, logger
 
 from .clients import AudioTranscriptionClient, ChatCompletionClient
 
@@ -118,10 +118,8 @@ class OpenAIAudioClient(AudioTranscriptionClient):
                         if delta:
                             text_chunks.append(delta)
                             if not print_done:
-                                logger.debug(
-                                    "Transcript streaming start: %s [...]",
-                                    delta,
-                                )
+                                logger.debug("Transcript streaming started")
+                                logger.log(TRACE, "Transcript streaming start: %s [...]", delta)
                                 print_done = True
 
                     case "transcript.text.done":
@@ -134,9 +132,10 @@ class OpenAIAudioClient(AudioTranscriptionClient):
                             text_chunks.append(text)
 
             except Exception:
+                logger.log(TRACE, "Undecodable line: %s", raw_line)
                 logger.error(
-                    "Error decoding line:\n%s\n%s",
-                    raw_line,
+                    "Error decoding a line of %d bytes:\n%s",
+                    len(raw_line),
                     traceback.format_exc(),
                 )
                 raise
