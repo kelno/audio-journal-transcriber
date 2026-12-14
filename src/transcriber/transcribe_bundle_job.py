@@ -38,7 +38,7 @@ from .exception import (
     TooShortException,
 )
 from .files.metadata import AudioFileMeta
-from .logger import logger
+from .logger import TRACE, logger
 from .transcribe_bundle import BundleCache, TranscribeBundle
 
 
@@ -256,7 +256,8 @@ class SummaryJob(TranscribeBundleJob):
             self.bundle.transcript.text,
             record_context=self.bundle.get_effective_context(),
         )
-        logger.info(f"Summary complete. Excerpt: {summary_content[:40]}")
+        logger.info("Summary complete")
+        logger.log(TRACE, f"Summary excerpt: {summary_content[:40]}")
         self.bundle.set_and_write_summary(summary_content)
 
         # Persist the context hash so the next run can detect whether the
@@ -342,7 +343,8 @@ class GatherCommandsJob(TranscribeBundleJob):
         commands: list[str] = []
         try:
             commands = ai_manager.extract_raw_commands(self.bundle.transcript.text, self.bundle.bundle_name)
-            logger.debug(f"{self.bundle}: Extracted raw commands: {commands}")
+            logger.debug(f"{self.bundle}: Extracted {len(commands)} raw commands")
+            logger.log(TRACE, f"{self.bundle}: Extracted raw commands: {commands}")
 
         except Exception:
             logger.error(f"{self}: Failed to extract commands: {traceback.format_exc()}")
@@ -528,7 +530,8 @@ class RunCommandsJob(TranscribeBundleJob):
             ):
                 # This command type has already completed for the bundle, so
                 # this later duplicate has no work left to do.
-                logger.info(f"Skipping duplicate {matched_type.value} command: {cmd.text}")
+                logger.info(f"Skipping duplicate {matched_type.value} command")
+                logger.log(TRACE, f"Skipping duplicate {matched_type.value} command: {cmd.text}")
                 self.bundle.set_command_superseded(cmd.id)
                 continue
 

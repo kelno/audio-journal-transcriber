@@ -15,7 +15,7 @@ from transcriber.exception import (
     EmptyChatClientAnswerException,
     UnexpectedChatClientAnswerException,
 )
-from transcriber.logger import logger
+from transcriber.logger import TRACE, logger
 
 
 def _unwrap_code_fence(response: str, language: str) -> str:
@@ -206,7 +206,8 @@ class RealAIManager(AIManager):
         """
         raw_summary = self.query_chat_completion(prompt)
         summary = _unwrap_code_fence(raw_summary, "markdown")
-        logger.debug(f"get_ai_summary succeeded. Excerpt: {summary[:160]} [...]]")
+        logger.debug("get_ai_summary succeeded")
+        logger.log(TRACE, f"Summary excerpt: {summary[:160]} [...]")
         return summary
 
     @override
@@ -229,7 +230,8 @@ class RealAIManager(AIManager):
             ---
             {summary}"""
         bundle_title = normalize_bundle_title(self.query_chat_completion(prompt))
-        logger.debug(f"AI generated bundle title: {bundle_title}")
+        logger.debug("AI generated a bundle title")
+        logger.log(TRACE, f"AI generated bundle title: {bundle_title}")
         return bundle_title
 
     @override
@@ -250,7 +252,8 @@ class RealAIManager(AIManager):
             UnexpectedChatClientAnswerException: When the LLM returns an invalid or unparseable response.
 
         """
-        logger.debug(f"Interpreting command: {command_string}")
+        logger.debug("Interpreting a command")
+        logger.log(TRACE, f"Interpreting command: {command_string}")
 
         # Build the command registry description for the prompt
         command_descriptions = "\n".join(
@@ -286,12 +289,14 @@ class RealAIManager(AIManager):
 
         raw_response = self.query_chat_completion(prompt)
         response = _unwrap_code_fence(raw_response, "json")
-        logger.debug(f"interpret_command answered {raw_response}")
+        logger.debug(f"interpret_command answered ({len(raw_response)} characters)")
+        logger.log(TRACE, f"interpret_command answered {raw_response}")
         try:
             response_data: object = json.loads(response)
             return parse_command_interpretation(response_data)
         except (json.JSONDecodeError, ValueError) as error:
-            logger.error(f"LLM returned unexpected response: {raw_response}")
+            logger.error(f"LLM returned an unexpected response ({len(raw_response)} characters)")
+            logger.log(TRACE, f"LLM returned unexpected response: {raw_response}")
             raise UnexpectedChatClientAnswerException(
                 expected_type="structured command interpretation",
                 actual_answer=raw_response,

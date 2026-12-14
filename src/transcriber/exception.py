@@ -133,7 +133,8 @@ class UnexpectedChatClientAnswerException(AudioTranscriberException):
     """Chat client didn't return expected answer."""
 
     def __init__(self, expected_type: str, actual_answer: str, context: str | None = None):
-        message = f"Expected {expected_type} but got: {actual_answer}"
+        # The answer is built from the journal's text, so the message, which ends up in error logs, holds only its size
+        message = f"Expected {expected_type} but got an answer of {len(actual_answer)} characters"
         if context:
             message = f"{message}: {context}"
         super().__init__(message)

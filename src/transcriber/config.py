@@ -55,7 +55,7 @@ class TextConfig(BaseModel):
         return (
             f"TextConfig(summary_enabled={self.summary_enabled}, api_base_url={self.api_base_url}, "
             f"model={self.model}, api_key={'***' if self.api_key else 'None'}, "
-            f"extra_context={self.extra_context})"
+            f"extra_context={'None' if self.extra_context is None else f'<{len(self.extra_context)} characters>'})"
         )
 
 

@@ -96,3 +96,5 @@ docker run --rm \
 ```
 
 Use `--once --dry-run` after the image name to preview processing without writing bundle changes.
+
+`--debug` logs what the pipeline does without the journal's text. `--trace` also logs that text: transcript commands, summary excerpts, generated titles and the model's raw answers. Use it only while investigating a problem with the text itself.

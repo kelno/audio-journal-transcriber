@@ -1,4 +1,5 @@
 import argparse
+import logging
 import signal
 
 from transcriber.ai_manager import RealAIManager
@@ -6,7 +7,7 @@ from transcriber.audio_transcriber import AudioTranscriber
 from transcriber.clients.openai_clients import OpenAIAudioClient, OpenAIChatClient
 from transcriber.config import TranscribeConfig
 from transcriber.daemon import TranscriptionDaemon
-from transcriber.logger import configure_logger, logger
+from transcriber.logger import TRACE, configure_logger, logger
 
 
 def create_argument_parser() -> argparse.ArgumentParser:
@@ -22,7 +23,12 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--debug",
         action="store_true",
-        help="Enable debug logging output.",
+        help="Enable debug logging output, without the journal's text.",
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Enable debug logging output, including the journal's text (transcripts, summaries, titles, commands).",
     )
     parser.add_argument(
         "--once",
@@ -30,6 +36,15 @@ def create_argument_parser() -> argparse.ArgumentParser:
         help="Run one update cycle and exit instead of watching and serving continuously.",
     )
     return parser
+
+
+def get_log_level(args: argparse.Namespace) -> int:
+    """Return the lowest level to log, from the --trace and --debug options."""
+    if args.trace:
+        return TRACE
+    if args.debug:
+        return logging.DEBUG
+    return logging.INFO
 
 
 def main() -> None:
@@ -40,10 +55,9 @@ def main() -> None:
     args = create_argument_parser().parse_args()
 
     dry_run = args.dry_run
-    debug = args.debug
     run_once = args.once
 
-    configure_logger(debug)
+    configure_logger(get_log_level(args))
 
     # global immutable configuration, loaded automatically by pydantic
     config = TranscribeConfig()  # pyright: ignore[reportCallIssue]

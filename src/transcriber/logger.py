@@ -2,23 +2,28 @@ import logging
 
 import coloredlogs
 
+# Below DEBUG: the only level that logs the journal's own text (transcripts, summaries, titles, commands), so that
+# debug logs, which are kept and read while following the pipeline, hold none of it.
+TRACE = 5
+logging.addLevelName(TRACE, "TRACE")
+
 
 def get_logger() -> logging.Logger:
     """Get the main logger instance."""
     return logging.getLogger("transcriber")
 
 
-def configure_logger(debug: bool = False, log_file: str | None = None) -> None:
+def configure_logger(level: int, log_file: str | None = None) -> None:
     """Initialize the logger with console and file handlers.
 
     Args:
-        debug: Whether to enable debug logging level.
+        level: Lowest level logged, such as logging.INFO, logging.DEBUG or TRACE.
         log_file: Optional path to a file for logging output.
 
     """
     new_logger = get_logger()
     coloredlogs.install(
-        level="DEBUG" if debug else "INFO",
+        level=level,
         logger=new_logger,
         fmt="%(asctime)s,%(levelname)s: %(message)s",
         datefmt="%H:%M:%S",
