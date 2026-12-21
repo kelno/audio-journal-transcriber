@@ -7,12 +7,17 @@ from transcriber.config import AudioConfig, GeneralConfig, TextConfig, Transcrib
 
 
 @pytest.fixture
-def fake_config() -> TranscribeConfig:
-    """Create a minimal config for testing."""
+def fake_config(tmp_path: Path) -> TranscribeConfig:
+    """Create a minimal config for testing.
+
+    The folders sit under pytest's temporary directory because the action-request
+    store is a real SQLite file under the store folder, and a test must not write
+    outside its own directory.
+    """
     return TranscribeConfig(
         general=GeneralConfig(
-            input_dir=Path("/fake/input"),
-            store_dir=Path("/fake/store"),
+            input_dir=tmp_path / "input",
+            store_dir=tmp_path / "store",
             min_length_seconds=0.0,
             remove_short_files=False,
             timezone=ZoneInfo("UTC"),
