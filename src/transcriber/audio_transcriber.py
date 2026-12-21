@@ -24,6 +24,7 @@ from transcriber.transcribe_bundle_job import (
     SummaryJob,
     TranscribeBundleJob,
     TranscriptionJob,
+    UnfinishedBundle,
 )
 from transcriber.utils import (
     file_is_in_directory_tree,
@@ -212,7 +213,7 @@ class AudioTranscriber:
             key=lambda bundle_id: (queue[bundle_id].jobs[0].bundle.get_bundle_date(), bundle_id),
         )
 
-    def process_jobs(self, all_jobs_bundles: list[BundleJobs], bundle_cache: BundleCache) -> list[BundleJobs]:
+    def process_jobs(self, all_jobs_bundles: list[BundleJobs], bundle_cache: BundleCache) -> list[UnfinishedBundle]:
         """Process audio files from the pending directory.
 
         Args:
@@ -220,7 +221,7 @@ class AudioTranscriber:
             bundle_cache: Bundles indexed by persistent ID for job execution.
 
         Returns:
-            list[BundleJobs]: Remaining unprocessed bundle jobs.
+            The bundles left with work, each with why.
 
         """
         # Step 1: turn the gathered per-bundle job lists into an ID-keyed queue.
@@ -228,7 +229,7 @@ class AudioTranscriber:
             jobs_bundle[0].bundle.bundle_id: BundleJobQueueEntry(jobs=jobs_bundle) for jobs_bundle in all_jobs_bundles if jobs_bundle
         }
 
-        errored_bundles = list[BundleJobs]()
+        errored_bundles = list[UnfinishedBundle]()
         while queue:
             # Step 2: choose one ready bundle. Repeating selection after every job
             # lets newly produced effects change what is safe to execute next.
@@ -236,7 +237,11 @@ class AudioTranscriber:
             if bundle_id is None:
                 # A non-empty queue with no ready head violates the processing loop assumptions.
                 logger.error("No queued bundle job is ready; stopping to avoid a scheduler loop.")
-                errored_bundles.extend(entry.jobs for entry in queue.values() if entry.jobs)
+                errored_bundles.extend(
+                    UnfinishedBundle(jobs=entry.jobs, reason="no queued job was ready, so the run stopped")
+                    for entry in queue.values()
+                    if entry.jobs
+                )
                 break
 
             entry = queue[bundle_id]
@@ -268,7 +273,9 @@ class AudioTranscriber:
                         entry,
                     )
                     if errored and entry.jobs:
-                        errored_bundles.append(entry.jobs)
+                        errored_bundles.append(
+                            UnfinishedBundle(jobs=entry.jobs, reason="an action's effects could not be applied to the queue"),
+                        )
 
                 # Log completion
                 if bundle_id not in queue:  # action effects might requeue the current bundle
@@ -281,7 +288,7 @@ class AudioTranscriber:
                 errored = self._handle_process_jobs_exception(job, e)
                 queue.pop(bundle_id, None)
                 if errored and entry.jobs:
-                    errored_bundles.append(entry.jobs)
+                    errored_bundles.append(UnfinishedBundle.from_failed_job(entry.jobs, job, e))
 
         return errored_bundles
 
@@ -499,10 +506,12 @@ class AudioTranscriber:
         # Summary exists: regenerate only if the recording-specific context changed.
         return bundle.metadata.summary_context_hash != bundle.compute_context_hash()
 
-    def run(self) -> list[BundleJobs]:
+    def run(self) -> list[UnfinishedBundle]:
         """Process all files.
 
-        Returns unprocessed jobs as BundleJobs
+        Returns:
+            The bundles left with work, each with why.
+
         """
         self.validate_environment()  # will raise on error
 
@@ -524,7 +533,7 @@ class AudioTranscriber:
         # Step 4: create the jobs needed for the current bundle state, then run them
         self.log_section_header("Gathering Jobs")
         all_bundle_jobs = self.gather_jobs(bundle_cache)
-        errored_bundles = list[BundleJobs]()
+        errored_bundles = list[UnfinishedBundle]()
         if not all_bundle_jobs:
             logger.info("No jobs found for processing")
         else:

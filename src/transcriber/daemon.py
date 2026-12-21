@@ -10,7 +10,7 @@ from transcriber.config import HttpConfig, TranscribeConfig
 from transcriber.files.file_watcher import FileWatcher
 from transcriber.logger import logger
 from transcriber.retry_manager import RetryManager
-from transcriber.transcribe_bundle_job import BundleJobs
+from transcriber.transcribe_bundle_job import UnfinishedBundle
 
 # Maximum time allowed between processing attempts.
 #
@@ -34,7 +34,7 @@ class DaemonState:
     required for these fields.
     """
 
-    unprocessed: list[BundleJobs]
+    unprocessed: list[UnfinishedBundle]
     retry_manager: RetryManager
     next_hourly_run: float
 

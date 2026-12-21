@@ -70,6 +70,46 @@ class TranscribeBundleJob(ABC):
 type BundleJobs = list[TranscribeBundleJob]
 
 
+def describe_error(error: BaseException) -> str:
+    """Name an error's kind, with its HTTP status when it has one.
+
+    An error's message can quote what a model answered or what a service returned, which
+    may be journal text, so only its type and status leave the process.
+    """
+    status_code = getattr(error, "status_code", None)
+    if isinstance(status_code, int):
+        return f"{type(error).__name__} (HTTP {status_code})"
+    return type(error).__name__
+
+
+@dataclass(frozen=True)
+class UnfinishedBundle:
+    """A bundle that a run left with work still to do, and why.
+
+    The reason is meant to be shown outside the process (a job report, a warning), so it
+    names the job and the error's kind but never holds journal text.
+    """
+
+    jobs: BundleJobs
+    reason: str
+
+    def __post_init__(self) -> None:
+        """Refuse an entry without jobs, since its bundle would be unknown."""
+        if not self.jobs:
+            msg = "An unfinished bundle needs at least one remaining job"
+            raise ValueError(msg)
+
+    @property
+    def bundle(self) -> TranscribeBundle:
+        """The bundle the remaining jobs belong to."""
+        return self.jobs[0].bundle
+
+    @classmethod
+    def from_failed_job(cls, jobs: BundleJobs, job: TranscribeBundleJob, error: BaseException) -> "UnfinishedBundle":
+        """Describe a bundle whose job raised an error."""
+        return cls(jobs=jobs, reason=f"{type(job).__name__} failed: {describe_error(error)}")
+
+
 @dataclass
 class CreateBundleJob(TranscribeBundleJob):
     """Move all audio files into the bundle directory."""
