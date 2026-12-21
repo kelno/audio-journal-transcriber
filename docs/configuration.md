@@ -61,6 +61,40 @@ The HTTP API accepts durable actions and reports their status; it does not execu
 mutations in the HTTP server thread. See [HTTP action requests](http-api.md) for its endpoints
 and payloads.
 
+## Job reports
+
+In the default continuous mode, the transcriber can report each processing run to an HTTP endpoint, so that a recording stuck for days reaches whoever watches the reports instead of being retried every hour without anyone knowing. Reports are off until `url` is set.
+
+| Setting           | Packaged default        | Description                                                                                             |
+| ----------------- | ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| `url`             | None                    | Endpoint the reports are posted to. Reports are off while it is unset.                                  |
+| `token`           | None                    | Bearer token sent with each report. Required when `url` is set.                                         |
+| `job`             | `audio transcriber`     | The job's name, as the endpoint knows it.                                                               |
+| `host`            | The machine's host name | The machine named in the report. Set it in a container, whose host name is a random identifier.          |
+| `log`             | `the transcriber's log` | Where the transcriber's log is, for whoever reads a warning.                                            |
+| `advice`          | Empty                   | What to check when a warning comes, in order, as a list of lines sent with each report.                 |
+| `warn_after_days` | `7`                     | How long a recording may stay unfinished before a run counts as failed.                                 |
+| `interval_hours`  | `24`                    | How often a report is sent while the status stays the same.                                             |
+
+A run counts as failed when a recording it couldn't finish was recorded more than `warn_after_days` ago. Counting from the recording date means a short outage of a service the transcriber depends on, such as a transcription server on a PC that is switched off, isn't reported as a failure, and a restart doesn't reset the count. A report is sent after the first run, whenever the status changes, and otherwise at most once per `interval_hours`, so an endpoint that warns at each failed report warns about once per interval while a problem lasts.
+
+Each report is a JSON object posted with the token as a bearer token:
+
+```json
+{
+  "job": "audio transcriber",
+  "exit_status": 1,
+  "summary": "1 recording unfinished for more than 7 days: 2026-12-06 09:52, GatherCommandsJob failed: AuthenticationError (HTTP 401).",
+  "log": "the transcriber's log",
+  "max_gap_hours": 168,
+  "started_at": "2026-12-21T12:00:00+01:00",
+  "host": "my-server",
+  "advice": ["Check the text API key"]
+}
+```
+
+`exit_status` is `0` when no recording has waited too long and `1` otherwise. `max_gap_hours` is `warn_after_days` in hours: an endpoint can warn when no report came for that long, which also covers a transcriber that stopped running. `advice` is left out when empty. The summary names recordings by their date and failures by the job and the error's kind only, never by title or error message, which can hold journal text. A report that can't be sent is logged as an error and tried again after the next run.
+
 ## Environment variables
 
 Environment-variable names use `__` between nested sections and keys:
@@ -68,7 +102,6 @@ Environment-variable names use `__` between nested sections and keys:
 ```bash
 TRANSCRIBER_GENERAL__INPUT_DIR=/path/to/audio-inbox
 TRANSCRIBER_GENERAL__STORE_DIR=/path/to/audio-journal
-TRANSCRIBER_GENERAL__DELETE_SOURCE_AUDIO_AFTER_DAYS=30
 TRANSCRIBER_HTTP__ENABLED=true
 TRANSCRIBER_HTTP__HOST=127.0.0.1
 TRANSCRIBER_HTTP__PORT=8765
@@ -80,6 +113,11 @@ TRANSCRIBER_AUDIO__API_BASE_URL=https://your-transcription-service.example/v1
 TRANSCRIBER_AUDIO__API_KEY=replace-me
 TRANSCRIBER_AUDIO__MODEL=your-transcription-model
 TRANSCRIBER_AUDIO__STREAM=true
+TRANSCRIBER_REPORT__URL=https://your-job-reports.example/job-report
+TRANSCRIBER_REPORT__TOKEN=replace-me
+TRANSCRIBER_REPORT__ADVICE='["Check the transcriber'"'"'s log", "Check the text service"]'
 ```
+
+A list setting, such as `TRANSCRIBER_REPORT__ADVICE`, is given as JSON.
 
 Environment variables override the packaged defaults, and `config.custom.toml` overrides both. A deployment can therefore manage its settings and credentials through the environment, while a value set by hand in `config.custom.toml` always wins.

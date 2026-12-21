@@ -26,7 +26,8 @@ A bundle is a self-contained directory that keeps a recording together with its 
 - Optionally add your own recording-specific context in `custom_context.md`; changing that context triggers summary regeneration.
 - Use spoken commands to merge recordings, delete a recording, or assign a persistent manual title.
 - Resume incomplete bundles and retry failures with increasing delays in continuous mode.
-- Filter recordings by duration and optionally remove processed source audio after a retention period.
+- Optionally report each run to an HTTP endpoint, which can warn you when a recording stays unfinished for a week ([job reports](configuration.md#job-reports)).
+- Filter recordings by duration, and move the source audio of old bundles to an archive outside the store with `transcriber-archive-audio` ([maintenance](maintenance.md)).
 - Preview processing without modifying bundles with `--dry-run`.
 - Move user-deleted bundles to a recoverable `_deleted` directory with safe deletion.
 

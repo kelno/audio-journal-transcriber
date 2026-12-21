@@ -45,3 +45,22 @@ summary_enabled = true
 #model = "Kelno/whisper-large-v3-french-distil-dec16-ct2"
 # Whether to use streaming transcription
 #stream = true
+
+[report]
+# Report each run of the continuous mode to an HTTP endpoint (see docs/configuration.md, "Job reports").
+# Reports are off while url is unset.
+#url = "https://your-job-reports.example/job-report"
+# Sent as a bearer token with each report; required with url
+#token = "replace-me"
+# The job's name, as the endpoint knows it
+#job = "audio transcriber"
+# The machine named in the report (defaults to the host name, a random identifier in a container)
+#host = "my-server"
+# Where the transcriber's log is, for whoever reads a warning
+#log = "the transcriber's log"
+# What to check when a warning comes, in order
+#advice = ["Check the transcriber's log", "Check the text service"]
+# How long a recording may stay unfinished before a run counts as failed
+#warn_after_days = 7
+# How often a report is sent while the status stays the same
+#interval_hours = 24
