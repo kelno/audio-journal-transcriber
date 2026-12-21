@@ -2,15 +2,21 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from transcriber.actions.http_api import ActionHttpServer
 from transcriber.audio_transcriber import AudioTranscriber
 from transcriber.config import HttpConfig, TranscribeConfig
 from transcriber.files.file_watcher import FileWatcher
+from transcriber.job_report import JobReporter
 from transcriber.logger import logger
 from transcriber.retry_manager import RetryManager
 from transcriber.transcribe_bundle_job import UnfinishedBundle
+
+if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
 
 # Maximum time allowed between processing attempts.
 #
@@ -102,6 +108,10 @@ class TranscriptionDaemon:
         )
         self.http_config: HttpConfig = config.http
         self.http_server: ActionHttpServer | None = None
+        self.job_reporter: JobReporter | None = (
+            JobReporter(config.report, config.general.timezone) if config.report.enabled else None
+        )
+        self.timezone: ZoneInfo = config.general.timezone
 
     def run(self) -> None:
         """Start the daemon lifecycle.
@@ -198,7 +208,10 @@ class TranscriptionDaemon:
         """
         logger.info(reason)
 
+        started_at = datetime.now(tz=self.timezone)
         self.state.unprocessed = self.transcriber.run()
+        if self.job_reporter is not None:
+            self.job_reporter.after_run(self.state.unprocessed, started_at)
 
         # The fallback interval is measured from the end of processing.
         self.state.next_hourly_run = self.clock() + MAX_PROCESSING_INTERVAL

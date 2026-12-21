@@ -1,3 +1,4 @@
+import socket
 from pathlib import Path
 from typing import ClassVar, override
 from zoneinfo import ZoneInfo
@@ -91,6 +92,48 @@ class HttpConfig(BaseModel):
     port: int = Field(default=8765, ge=1, le=65535)
 
 
+class ReportConfig(BaseModel):
+    """Configuration for the daemon's job reports, sent after its runs (see `job_report.py`)."""
+
+    # Where reports are posted; reports are off while it is unset
+    url: str | None = None
+    # Sent as a bearer token with each report
+    token: str | None = None
+    # The job's name, as the endpoint knows it
+    job: str = "audio transcriber"
+    # The machine the transcriber runs on, as a warning should name it
+    host: str = Field(default_factory=socket.gethostname)
+    # Where the transcriber's log is, for whoever reads a warning
+    log: str = "the transcriber's log"
+    # What to check when a warning comes, in order, sent with each report
+    advice: list[str] = Field(default_factory=list)
+    # How long a recording may wait before a run counts as failed
+    warn_after_days: float = Field(default=7.0, gt=0)
+    # How often a report is sent while the status stays the same
+    interval_hours: float = Field(default=24.0, gt=0)
+
+    @model_validator(mode="after")
+    def ensure_token_with_url(self) -> "ReportConfig":
+        """Refuse a report url without a token, which the endpoint would refuse at every report."""
+        if self.url and not self.token:
+            msg = "report.token is required when report.url is set"
+            raise ValueError(msg)
+        return self
+
+    @property
+    def enabled(self) -> bool:
+        """Whether reports are sent."""
+        return bool(self.url)
+
+    @override
+    def __str__(self) -> str:
+        """Return a string representation of the ReportConfig, without its token."""
+        return (
+            f"ReportConfig(url={self.url}, token={'***' if self.token else 'None'}, job={self.job}, host={self.host}, "
+            f"warn_after_days={self.warn_after_days}, interval_hours={self.interval_hours}, advice=<{len(self.advice)} lines>)"
+        )
+
+
 default_toml_file = Path(__file__).parent / "config.default.toml"
 if not default_toml_file.exists():
     error_msg = f"Default configuration file not found: {default_toml_file}"
@@ -125,6 +168,7 @@ class TranscribeConfig(BaseSettings):
     text: TextConfig
     audio: AudioConfig
     http: HttpConfig = Field(default_factory=HttpConfig)
+    report: ReportConfig = Field(default_factory=ReportConfig)
 
     @classmethod
     @override

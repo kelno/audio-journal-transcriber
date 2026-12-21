@@ -7,9 +7,10 @@ import pytest
 
 import transcriber.daemon as daemon_module
 from transcriber.actions.http_api import ActionHttpServer
-from transcriber.config import TranscribeConfig
+from transcriber.config import ReportConfig, TranscribeConfig
 from transcriber.daemon import TranscriptionDaemon
 from transcriber.files.file_watcher import FileWatcher
+from transcriber.job_report import JobReporter
 
 if TYPE_CHECKING:
     from transcriber.audio_transcriber import AudioTranscriber
@@ -43,3 +44,25 @@ def test_continuous_mode_owns_initial_update_and_watcher_lifecycle(
     raw_transcriber.run.assert_called_once_with()
     raw_watcher.stop.assert_called_once_with()
     raw_server.stop.assert_called_once_with()
+
+
+def test_each_run_is_handed_to_the_job_reporter(fake_config: TranscribeConfig) -> None:
+    """With reports on, every run's unfinished bundles go to the reporter."""
+    fake_config.report = ReportConfig(url="https://example.org/job-report", token="a-token")  # noqa: S106 - a test value
+    raw_transcriber = Mock()
+    unfinished = [object()]
+    raw_transcriber.run.return_value = unfinished
+    daemon = TranscriptionDaemon(cast("AudioTranscriber", raw_transcriber), fake_config)
+    raw_reporter = Mock(spec=JobReporter)
+    daemon.job_reporter = cast("JobReporter", raw_reporter)
+
+    daemon._process("test run")  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+
+    raw_reporter.after_run.assert_called_once()
+    assert raw_reporter.after_run.call_args.args[0] is unfinished
+
+
+def test_reports_stay_off_without_a_url(fake_config: TranscribeConfig) -> None:
+    """The default sends nothing anywhere."""
+    daemon = TranscriptionDaemon(cast("AudioTranscriber", Mock()), fake_config)
+    assert daemon.job_reporter is None
