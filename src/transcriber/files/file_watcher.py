@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import final, override
 
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.events import EVENT_TYPE_CLOSED_NO_WRITE, EVENT_TYPE_OPENED, FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from transcriber.logger import logger
@@ -17,6 +17,11 @@ Callback type alias for file processing functions.
 Args:
     file_path: Path to the file that should be processed
 """
+
+# Events of a file being read. Each processing run reads the recordings left in the
+# input folder, such as one that can't be decoded, so counting a read as activity
+# would make each run start the next one, a few seconds later and without end.
+_READ_EVENT_TYPES = frozenset({EVENT_TYPE_OPENED, EVENT_TYPE_CLOSED_NO_WRITE})
 
 
 @final
@@ -76,13 +81,13 @@ class FileWatcher(FileSystemEventHandler):
 
     @override
     def on_any_event(self, event: FileSystemEvent) -> None:
-        """Handle filesystem events by resetting the debounce timer.
+        """Reset the debounce timer when a file changed; reads are not changes.
 
         Args:
             event: Filesystem event that triggered this callback
 
         """
-        if event.is_directory:
+        if event.is_directory or event.event_type in _READ_EVENT_TYPES:
             return
 
         logger.debug(f"Filesystem event detected: {event.src_path}")
