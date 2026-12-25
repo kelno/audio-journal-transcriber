@@ -7,7 +7,7 @@ store_dir = "/data/store"
 min_length_seconds = 10.0
 # Remove audio files that are shorter than min_length_seconds
 remove_short_files = true
-# Maximum age in hours between two bundles to allow a merge command to target the previous bundle. 0 = disabled
+# How many hours after the previous bundle's first recording a merge command can still target that bundle, however many recordings joined it since. 0 = disabled
 merge_max_hours = 12.0
 # IANA time zone, to use to interpret filenames dates
 timezone = "Europe/Brussels"

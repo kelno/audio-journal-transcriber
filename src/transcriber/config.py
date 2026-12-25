@@ -21,7 +21,7 @@ class GeneralConfig(BaseModel):
     remove_short_files: bool
     timezone: ZoneInfo
     safe_delete: bool
-    merge_max_hours: float # The max time difference in hours between two recordings to be merged into the same bundle. 0 means disabled.
+    merge_max_hours: float # How long after a bundle's first recording a merge command can still add one to it. 0 means disabled.
 
     @override
     def __str__(self) -> str:

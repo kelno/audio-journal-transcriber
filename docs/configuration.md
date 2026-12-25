@@ -24,7 +24,7 @@ Both service URLs are normalized to include a trailing slash. The audio service 
 | `store_dir`                      | `/data/store`     | Managed directory containing persistent bundles.                                                             |
 | `min_length_seconds`             | `10.0`            | Reject recordings shorter than this duration. Use `0` to disable the check.                                  |
 | `remove_short_files`             | `true`            | Remove recordings rejected by the minimum-duration check.                                                    |
-| `merge_max_hours`                | `12.0`            | Maximum age gap allowed when a merge command selects the previous bundle. Use `0` to disable merging.        |
+| `merge_max_hours`                | `12.0`            | How many hours after the previous bundle's first recording a merge command can still select it. `0` disables merging. |
 | `timezone`                       | `Europe/Brussels` | IANA timezone used when interpreting recording dates.                                                        |
 | `safe_delete`                    | `true`            | Move deleted bundle content under `<store_dir>/_deleted` where supported instead of deleting it immediately. |
 
