@@ -770,16 +770,51 @@ class TranscribeBundle:
             self.metadata.keep_forever = True
         self.metadata.write(self.get_bundle_dir(), self.fs_service)
 
-    def _read_keep_forever(self) -> bool:
-        """Return the flag as the metadata file has it now; a file that can't be read is about to be replaced."""
+    def _read_stored_metadata(self) -> MetadataFile | None:
+        """Return the metadata as its file has it now, or None when it is missing or can't be read."""
         metadata_path = self.get_bundle_dir() / METADATA_FILENAME
         if not self.fs_service.file_exists(metadata_path):
-            return False
+            return None
         try:
-            return MetadataFile.from_file(metadata_path, self.fs_service).keep_forever
+            return MetadataFile.from_file(metadata_path, self.fs_service)
         except (InvalidMetadataFileException, yaml.YAMLError, ValueError, TypeError) as error:
-            logger.warning(f"{self}: could not read the current metadata before writing it: {type(error).__name__}")
-            return False
+            logger.warning(f"{self}: could not read the current metadata: {type(error).__name__}")
+            return None
+
+    def _read_keep_forever(self) -> bool:
+        """Return the flag as the metadata file has it now; a file that can't be read is about to be replaced."""
+        stored = self._read_stored_metadata()
+        return stored is not None and stored.keep_forever
+
+    def find_change_since_loading(self) -> str | None:
+        """Return what of the bundle's recordings or commands on disk isn't as loaded, or None.
+
+        Code that writes the bundle back whole, or removes its folder, would undo such a change:
+        audio added or merged in meanwhile would leave the listing, or go with the folder.
+        """
+        bundle_dir = self.get_bundle_dir()
+        if not self.fs_service.directory_exists(bundle_dir):
+            return "its folder is gone or renamed"
+        stored_audio = {path.name for path in self.fs_service.list_directory(bundle_dir) if is_handled_audio_file(path.suffix)}
+        if stored_audio != {path.name for path in self.source_audios}:
+            return "its audio files are different"
+        stored = self._read_stored_metadata()
+        if stored is None:
+            return "its metadata can't be read"
+        if (
+            {audio_meta.filename for audio_meta in stored.audio_files} != {audio_meta.filename for audio_meta in self.metadata.audio_files}
+            or stored.unfinished_merge != self.metadata.unfinished_merge
+        ):
+            return "its metadata lists different recordings"
+        commands_path = bundle_dir / COMMANDS_FILENAME
+        stored_commands = CommandsFile.from_file(commands_path, self.fs_service) if self.fs_service.file_exists(commands_path) else None
+        if self._command_ids(stored_commands) != self._command_ids(self.commands):
+            return "its voice commands are different"
+        return None
+
+    @staticmethod
+    def _command_ids(commands: CommandsFile | None) -> set[str] | None:
+        return None if commands is None else {command.id for command in commands.commands}
 
     def reload_edited_content(self) -> None:
         """Take from disk what a person may have changed since this bundle was loaded: its texts and ``keep_forever``."""

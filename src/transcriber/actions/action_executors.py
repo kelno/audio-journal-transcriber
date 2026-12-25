@@ -15,7 +15,7 @@ from transcriber.actions.action_request import (
 )
 from transcriber.bundle_title import BundleTitleState
 from transcriber.commands.command_handlers import delete_bundle, merge_bundles
-from transcriber.exception import InvalidBundleTitleException, MergeRefusedException
+from transcriber.exception import DeleteRefusedException, InvalidBundleTitleException, MergeRefusedException
 from transcriber.logger import logger
 
 if TYPE_CHECKING:
@@ -127,7 +127,8 @@ class BundleActionExecutor:
             action: Persistent identity of the bundle to remove.
 
         Returns:
-            Success with a removal effect, or a bounded not-found failure.
+            Success with a removal effect, or a bounded failure when the bundle is
+            missing or an unfinished merge holds it.
 
         """
         bundle = self._bundle_cache.get(action.bundle_id)
@@ -135,7 +136,10 @@ class BundleActionExecutor:
             return ActionFailed(
                 error=ActionError(code="bundle_not_found", message="The bundle no longer exists."),
             )
-        delete_bundle(bundle, self._bundle_cache)
+        try:
+            delete_bundle(bundle, self._bundle_cache)
+        except DeleteRefusedException as refusal:
+            return ActionFailed(error=ActionError(code="delete_refused", message=str(refusal)))
         return ActionSucceeded(effects=ActionEffects(removed_bundle_ids=(action.bundle_id,)))
 
     def _execute_set_title(self, action: SetTitleAction) -> ActionResult:

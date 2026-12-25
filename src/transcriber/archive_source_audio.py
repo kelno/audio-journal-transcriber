@@ -46,7 +46,7 @@ import yaml
 
 from transcriber.audio_service import RealAudioService
 from transcriber.config import AudioConfig, GeneralConfig, TextConfig, TranscribeConfig
-from transcriber.constants import ARCHIVED_AUDIO_FILENAME, MERGE_FAILED_FILENAME
+from transcriber.constants import ARCHIVED_AUDIO_FILENAME, MERGE_FAILED_FILENAME, METADATA_FILENAME
 from transcriber.exception import AudioTranscriberException
 from transcriber.files import metadata
 from transcriber.files.file_system import PARTIAL_SUFFIX, RealFileSystemService, write_text_atomically
@@ -403,7 +403,9 @@ def _marker_text(records: list[ArchiveRecord]) -> str:
     return (
         f"---\n{frontmatter}\n---\n"
         "The audio of this recording was moved out of the store to the archive folders listed above (archive_dir). "
-        "To bring it back, copy each folder's listed files into this folder.\n"
+        "To bring it back, copy each folder's listed files into this folder, never over a file that is there: "
+        f"after a merge, the bundle may hold another recording of that name, and {METADATA_FILENAME} then lists "
+        "the archived one with a number added, which is the name to give its copy.\n"
     )
 
 

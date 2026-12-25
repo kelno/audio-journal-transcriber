@@ -15,6 +15,7 @@ from transcriber.actions.action import Action, BundleTarget, DeleteAction, Merge
 from transcriber.actions.action_request import ActionRequest, HttpActionOrigin
 from transcriber.audio_transcriber import AudioTranscriber
 from transcriber.bundle_title import BundleTitleState
+from transcriber.commands.command_handlers import merge_bundles
 from transcriber.commands.command_interpretation import (
     ArgumentlessCommandInterpretation,
     CommandInterpretation,
@@ -33,6 +34,8 @@ from transcriber.constants import (
     SUMMARY_FILENAME,
     TRANSCRIPT_FILENAME,
 )
+from transcriber.exception import MergeRefusedException
+from transcriber.files.commands_file import CommandsFile
 from transcriber.files.file_system import RealFileSystemService
 from transcriber.files.metadata import AudioFileMeta
 from transcriber.transcribe_bundle import TranscribeBundle
@@ -460,6 +463,86 @@ class TestAroundAStoppedMerge:
         _ = store.run()
 
         assert store.request(merge).status == "succeeded"
+
+
+    @pytest.mark.parametrize(("source", "target"), [(1, 2), (2, 1)], ids=["from its source", "into its source"])
+    def test_its_source_waits_too(self, store: Store, stopped: list[TranscribeBundle], source: int, target: int) -> None:
+        """Its text is in the first bundle already, so it would be split from its audio, or repeated."""
+        other = _submit_merge(store, stopped[source], stopped[target])
+        _ = store.run()
+
+        error = store.request(other).error
+        assert error is not None
+        assert error.code == "merge_refused"
+        assert len(store.bundles()) == 3
+
+    def test_the_bundle_it_merges_into_is_not_deleted(self, store: Store, stopped: list[TranscribeBundle]) -> None:
+        """It may hold the second bundle's only audio."""
+        delete = store.submit(DeleteAction(bundle_id=stopped[0].bundle_id))
+        _ = store.run()
+
+        error = store.request(delete).error
+        assert error is not None
+        assert error.code == "delete_refused"
+        assert stopped[0].bundle_id in {bundle.bundle_id for bundle in store.bundles()}
+
+        assert store.run() == []
+        _ = _submit_merge(store, stopped[1], stopped[0])
+        delete = store.submit(DeleteAction(bundle_id=stopped[0].bundle_id))
+        _ = store.run()
+        assert store.request(delete).status == "succeeded"
+
+
+class TestMergeFromAnOldLoad:
+    """The review script loads the store, then waits for a person while the transcriber goes on."""
+
+    @pytest.mark.parametrize("changed", [0, 1], ids=["target", "source"])
+    def test_bundle_merged_into_meanwhile(self, store: Store, changed: int) -> None:
+        """Writing back what was loaded would unlist the audio that joined it, or remove it with the folder."""
+        store.record(THIRD, set_title("Third"))
+        store.record(FIRST, set_title("First"))
+        store.record(SECOND, set_title("Second"))
+        assert store.run() == []
+        loaded = store.bundles()
+        _ = _submit_merge(store, loaded[2], loaded[changed])
+        assert store.run() == []
+        before = [(bundle.bundle_id, bundle.metadata, bundle.source_audios) for bundle in store.bundles()]
+
+        with pytest.raises(MergeRefusedException, match="changed since it was loaded"):
+            _ = merge_bundles(loaded[1], loaded[0], {bundle.bundle_id: bundle for bundle in loaded})
+
+        assert [(bundle.bundle_id, bundle.metadata, bundle.source_audios) for bundle in store.bundles()] == before
+
+    @pytest.mark.parametrize("filename", [METADATA_FILENAME, COMMANDS_FILENAME])
+    def test_file_changed_meanwhile(self, store: Store, filename: str) -> None:
+        """The listing and the commands are written back whole."""
+        first, second = _two_recordings(store)
+        path = first.get_bundle_dir() / filename
+        if filename == METADATA_FILENAME:
+            first.metadata.audio_files.append(AudioFileMeta(filename="archived.m4a"))
+            first.write_metadata()
+            _ = first.metadata.audio_files.pop()
+        else:
+            CommandsFile.from_command_list(["delete"]).write(path.parent, store.fs)
+
+        with pytest.raises(MergeRefusedException, match="changed since it was loaded"):
+            _ = merge_bundles(second, first, {first.bundle_id: first, second.bundle_id: second})
+
+    def test_audio_added_during_the_run(self, store: Store) -> None:
+        """It isn't in the merge, so it would be deleted with the source's folder."""
+        store.record(FIRST)
+        assert store.run() == []
+        store.record(SECOND, MERGE)
+        late = "2026-12-01 09.30.00.m4a"
+
+        def add() -> None:
+            (directory,) = store.config.general.store_dir.glob("*09.00*")
+            _ = (directory / late).write_bytes(b"late")
+
+        store.ai.before_interpretation = add
+        _ = store.run()
+
+        assert [path.name for path in store.bundles()[1].source_audios] == [f"{SECOND}.m4a", late]
 
 
 def test_merge_is_done_once_its_source_is_removed(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -14,7 +14,7 @@ from transcriber.constants import (
     MULTIPLE_TRANSCRIPTS_SEPARATOR,
     SUMMARY_FILENAME,
 )
-from transcriber.exception import MergeBlockedException, MergeRefusedException
+from transcriber.exception import DeleteRefusedException, MergeBlockedException, MergeRefusedException
 from transcriber.files.file_system import PARTIAL_SUFFIX
 from transcriber.files.metadata import AudioFileMeta, UnfinishedMerge
 from transcriber.files.text_file import CustomContextFile, TranscriptFile
@@ -228,15 +228,14 @@ def _merge_commands(source: TranscribeBundle, target: TranscribeBundle) -> None:
         target.commands.write(target.get_bundle_dir(), target.fs_service)
 
 
-def _write_fail_markers(source: TranscribeBundle, target: TranscribeBundle) -> None:
-    target_bundle_dir = target.get_bundle_dir()
-    source_bundle_dir = source.get_bundle_dir()
+def _raise_if_blocked(source: TranscribeBundle, target: TranscribeBundle) -> None:
+    """Refuse to merge while either bundle holds the marker of a merge that failed.
 
-    for owner, bundle_dir in (
-        (target, target_bundle_dir),
-        (source, source_bundle_dir),
-    ):
-        if owner.fs_service.file_exists(bundle_dir / MERGE_FAILED_FILENAME):
+    So a merge never goes into a partially-mutated target, nor retries a source whose
+    earlier merge failed, even if its resolved target changed since.
+    """
+    for owner in (target, source):
+        if owner.fs_service.file_exists(owner.get_bundle_dir() / MERGE_FAILED_FILENAME):
             msg = (
                 f"{owner}: MERGE BLOCKED, a previous merge failed "
                 f"(marker {MERGE_FAILED_FILENAME} present). Automatic retry is disabled; "
@@ -246,6 +245,8 @@ def _write_fail_markers(source: TranscribeBundle, target: TranscribeBundle) -> N
             logger.error(msg)
             raise MergeBlockedException(msg)
 
+
+def _write_fail_markers(source: TranscribeBundle, target: TranscribeBundle) -> None:
     # Write failure markers up front into BOTH bundles. If the merge aborts mid-way,
     # both directories remain and these cues make any partial state obvious while
     # blocking future auto-retries from either side.
@@ -265,10 +266,13 @@ def _write_fail_markers(source: TranscribeBundle, target: TranscribeBundle) -> N
     )
 
 
-def _find_unfinished_merge_source(bundle: TranscribeBundle, bundles_cache: BundleCache) -> TranscribeBundle | None:
-    """Return the bundle whose merge into this one stopped half way, unless it is gone and nothing is left to finish."""
-    unfinished = bundle.metadata.unfinished_merge
-    return bundles_cache.get(unfinished.source_bundle_id) if unfinished else None
+def _find_unfinished_merges(bundles_cache: BundleCache) -> list[tuple[TranscribeBundle, TranscribeBundle]]:
+    """Return the source and target of each merge that stopped half way, unless its source is gone and nothing is left to finish."""
+    return [
+        (source, target)
+        for target in bundles_cache.values()
+        if (unfinished := target.metadata.unfinished_merge) and (source := bundles_cache.get(unfinished.source_bundle_id))
+    ]
 
 
 def merge_refusal_reason(
@@ -292,18 +296,18 @@ def merge_refusal_reason(
             recording, and acting on the merged bundle is what they were spoken for.
 
     """
-    for bundle in (source, target):
-        if (other := _find_unfinished_merge_source(bundle, bundles_cache)) and (bundle, other) != (target, source):
+    # Until a stopped merge is finished, its source's text and audio are in either bundle or in both.
+    for unfinished_source, unfinished_target in _find_unfinished_merges(bundles_cache):
+        pair = {unfinished_source.bundle_id, unfinished_target.bundle_id}
+        is_same_merge = (source.bundle_id, target.bundle_id) == (unfinished_source.bundle_id, unfinished_target.bundle_id)
+        if not is_same_merge and pair & {source.bundle_id, target.bundle_id}:
             return (
-                f"Merge refused: an earlier merge of {other} into {bundle} stopped half way. "
+                f"Merge refused: an earlier merge of {unfinished_source} into {unfinished_target} stopped half way. "
                 "Merge these two again first, which finishes it."
             )
-        missing = [path.name for path in bundle.source_audios if not bundle.fs_service.file_exists(path)]
-        if missing:
-            return (
-                f"Merge refused: {bundle} no longer holds {', '.join(missing)}, removed or renamed since it was loaded. "
-                "Merge again from its current state."
-            )
+    for bundle in (source, target):
+        if change := bundle.find_change_since_loading():
+            return f"Merge refused: {bundle} changed since it was loaded, {change}. Merge again from its current state."
     # A merged transcript keeps only the text it has, and a bundle with a
     # transcript is never transcribed again, so the untranscribed side's text
     # would be lost for good.
@@ -353,6 +357,7 @@ def merge_bundles(
         The surviving target bundle.
 
     Raises:
+        MergeBlockedException: An earlier merge of either bundle failed, and its marker is still there.
         MergeRefusedException: The merge would lose text or misdirect commands;
             nothing was changed.
 
@@ -377,6 +382,9 @@ def merge_bundles(
         msg = f"Cannot merge bundle {source.bundle_id} into itself"
         raise ValueError(msg)
 
+    # First, as a merge that failed leaves the bundles in a state the guard below would name less clearly.
+    _raise_if_blocked(source=source, target=target)
+
     # Everything below joins what is in memory and writes it back, so start from the files as they are now.
     source.reload_edited_content()
     target.reload_edited_content()
@@ -390,10 +398,6 @@ def merge_bundles(
     target_bundle_dir = target.get_bundle_dir()
     source_bundle_dir = source.get_bundle_dir()
 
-    # Circuit-breaker: a previous failed merge leaves a _merge_failed.md in BOTH the
-    # source and the target. Refuse to merge automatically until a human removes the
-    # relevant marker, so we never merge into a partially-mutated target nor retry a
-    # source whose earlier merge failed (even if its resolved target later changes).
     _write_fail_markers(source=source, target=target)
 
     try:
@@ -458,6 +462,17 @@ def merge_bundles(
 
 
 def delete_bundle(bundle: TranscribeBundle, bundles_cache: BundleCache) -> None:
-    """Remove one explicitly selected bundle from disk and the loaded cache."""
+    """Remove one explicitly selected bundle from disk and the loaded cache.
+
+    Raises:
+        DeleteRefusedException: A merge into it stopped half way, so it may hold the other
+            bundle's only audio; nothing was changed.
+
+    """
+    for source, target in _find_unfinished_merges(bundles_cache):
+        if target.bundle_id == bundle.bundle_id:
+            msg = f"Delete refused: a merge of {source} into {bundle} stopped half way. Merge these two again first, which finishes it."
+            logger.error(msg)
+            raise DeleteRefusedException(msg)
     bundle.fs_service.delete_directory(bundle.get_bundle_dir())
     bundles_cache.pop(bundle.bundle_id)

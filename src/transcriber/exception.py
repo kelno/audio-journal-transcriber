@@ -121,6 +121,11 @@ class MergeRefusedException(AudioTranscriberException):
 
 
 @final
+class DeleteRefusedException(AudioTranscriberException):
+    """A bundle was not deleted, because another recording's audio would have gone with it."""
+
+
+@final
 class EmptyChatClientAnswerException(AudioTranscriberException):
     """Chat client returned an empty answer."""
 
