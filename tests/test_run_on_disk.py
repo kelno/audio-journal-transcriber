@@ -414,6 +414,78 @@ class TestInterruptedMerge:
         assert len(merged.metadata.audio_files) == 2
 
 
+class TestMergingRecordingsOfTheSameName:
+    """Undated names repeat, so the names listed must tell the two recordings apart, or one's text could be redone without it."""
+
+    NAME: str = "Voice"
+
+    def _pair(self, store: Store, monkeypatch: pytest.MonkeyPatch, texts: tuple[str, str]) -> list[TranscribeBundle]:
+        remaining = iter(texts)
+        with monkeypatch.context() as patch:
+            patch.setattr(store.ai, "transcribe_audio", lambda _path: next(remaining))  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+            for hour in (8, 9):
+                store.record(self.NAME)
+                recorded_at = datetime(2026, 12, 1, hour, tzinfo=store.config.general.timezone).timestamp()
+                os.utime(store.config.general.input_dir / f"{self.NAME}.m4a", (recorded_at, recorded_at))
+                assert store.run() == []
+        return store.bundles()
+
+    def test_same_words_are_two_recordings(self, store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Nothing was interrupted, so the same text twice is no sign of an earlier merge."""
+        first, second = self._pair(store, monkeypatch, ("ok", "ok"))
+        first.source_audios[0].unlink()
+        _ = _submit_merge(store, second, first)
+        assert store.run() == []
+
+        (merged,) = store.bundles()
+        assert _text(merged, TRANSCRIPT_FILENAME) == f"ok{MULTIPLE_TRANSCRIPTS_SEPARATOR}ok"
+        assert [path.name for path in merged.source_audios] == ["Voice_1.m4a"]
+        assert {audio.filename for audio in merged.metadata.audio_files} == {"Voice.m4a", "Voice_1.m4a"}
+
+    @pytest.mark.parametrize("archived", [None, 0, 1], ids=["both present", "target archived", "source archived"])
+    @pytest.mark.parametrize("stop_at", ["listing", "summary", "move"])
+    def test_finishing_a_stopped_merge(self, store: Store, monkeypatch: pytest.MonkeyPatch, stop_at: str, archived: int | None) -> None:
+        """The second try uses the names the first one chose, wherever it stopped."""
+        bundles = self._pair(store, monkeypatch, ("one", "two"))
+        if archived is not None:
+            bundles[archived].source_audios[0].unlink()
+        real_write, real_delete = store.fs.write_file, store.fs.delete_file
+
+        def write(path: Path, content: str) -> None:
+            real_write(path, content)
+            if stop_at == "listing" and path.name == METADATA_FILENAME:
+                raise KeyboardInterrupt
+
+        def delete(path: Path) -> None:
+            if stop_at == "summary" and path.name == SUMMARY_FILENAME:
+                raise KeyboardInterrupt
+            real_delete(path)
+
+        def move(_source: Path, _destination: Path) -> None:
+            raise KeyboardInterrupt
+
+        _ = _submit_merge(store, bundles[1], bundles[0])
+        with monkeypatch.context() as patch, contextlib.suppress(KeyboardInterrupt):
+            patch.setattr(store.fs, "write_file", write)
+            patch.setattr(store.fs, "delete_file", delete)
+            if stop_at == "move":
+                patch.setattr(store.fs, "move_file", move)
+            _ = store.run()
+        for marker in store.config.general.store_dir.glob(f"*/{MERGE_FAILED_FILENAME}"):
+            marker.unlink()
+        # With the source archived, no audio moves, so there is nothing left to finish.
+        if len(store.bundles()) == 2:
+            _ = _submit_merge(store, bundles[1], bundles[0])
+        assert store.run() == []
+
+        (merged,) = store.bundles()
+        assert _text(merged, TRANSCRIPT_FILENAME) == f"one{MULTIPLE_TRANSCRIPTS_SEPARATOR}two"
+        assert sorted(audio.filename for audio in merged.metadata.audio_files) == ["Voice.m4a", "Voice_1.m4a"]
+        present = {None: ["Voice.m4a", "Voice_1.m4a"], 0: ["Voice_1.m4a"], 1: ["Voice.m4a"]}[archived]
+        assert [path.name for path in merged.source_audios] == present
+        assert "unfinished_merge" not in _text(merged, METADATA_FILENAME)
+
+
 class TestEditsMadeDuringARun:
     """A run lasts minutes, and the store is synced: what a person changes meanwhile is kept."""
 
@@ -486,6 +558,22 @@ class TestOddStates:
         assert store.run() == []
 
         assert path.read_text(encoding="utf-8") == f"words of {FIRST}"
+
+    def test_redo_keeps_listing_the_archived_audio(self, store: Store) -> None:
+        """Its text isn't in the new transcript, and the listing is what tells that it's in the archive."""
+        first, second = _two_recordings(store)
+        _ = _submit_merge(store, second, first)
+        assert store.run() == []
+        (merged,) = store.bundles()
+        merged.source_audios[0].unlink()
+        (merged.get_bundle_dir() / TRANSCRIPT_FILENAME).unlink()
+
+        assert store.run() == []
+
+        (redone,) = store.bundles()
+        assert _text(redone, TRANSCRIPT_FILENAME) == f"words of {SECOND}"
+        listed = [(audio.filename, audio.transcript_model_used) for audio in redone.metadata.audio_files]
+        assert listed == [(f"{SECOND}.m4a", [store.config.audio.model]), (f"{FIRST}.m4a", [])]
 
     def test_date_written_without_an_offset(self, store: Store) -> None:
         """A corrected date is usually typed without one; it means the configured time zone."""
@@ -640,3 +728,26 @@ def test_failed_write_keeps_the_file_that_was_there(store: Store, monkeypatch: p
 
     assert path.read_text(encoding="utf-8") == "the only copy"
     assert not list(path.parent.glob("*.partial"))
+
+
+def test_replaced_file_keeps_its_permissions(store: Store) -> None:
+    """The sync tool or a person may write the store's files as another user of the same group."""
+    path = store.config.general.store_dir / TRANSCRIPT_FILENAME
+    store.fs.write_file(path, "before")
+    path.chmod(0o660)
+
+    store.fs.write_file(path, "after")
+
+    assert path.stat().st_mode & 0o777 == 0o660
+
+
+def test_leftover_of_a_killed_write_is_not_carried_by_a_merge(store: Store) -> None:
+    """It would stay as an attachment, holding a cut text."""
+    first, second = _two_recordings(store)
+    _ = (second.get_bundle_dir() / f"{TRANSCRIPT_FILENAME}.partial").write_text("wor", encoding="utf-8")
+
+    _ = _submit_merge(store, second, first)
+    assert store.run() == []
+
+    (merged,) = store.bundles()
+    assert not list(merged.get_bundle_dir().glob("*.partial"))

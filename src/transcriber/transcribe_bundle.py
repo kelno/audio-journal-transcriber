@@ -796,8 +796,11 @@ class TranscribeBundle:
         self,
         transcript: str,
     ) -> None:
-        """Set and write the transcript to memory and disk."""
+        """Set and write the transcript of the audio present to memory and disk."""
+        present_names = {audio.name for audio in self.source_audios}
         for audio_meta in self.metadata.audio_files:
+            if audio_meta.filename not in present_names:
+                continue
             audio_meta.transcript_model_used = [self.config.audio.model]
         self.write_metadata()
         self.transcript = TranscriptFile(transcript)

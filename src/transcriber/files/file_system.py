@@ -1,5 +1,6 @@
 """Abstract file system service for dependency injection."""
 
+import os
 import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -20,7 +21,13 @@ def write_text_atomically(path: Path, text: str) -> None:
     """
     partial = path.with_name(path.name + PARTIAL_SUFFIX)
     try:
-        partial.write_text(text, encoding="utf-8")
+        with partial.open("w", encoding="utf-8") as file:
+            _ = file.write(text)
+            file.flush()
+            # Otherwise a power cut could keep the replacement and lose its content.
+            os.fsync(file.fileno())
+        if path.exists():
+            shutil.copymode(path, partial)
         partial.replace(path)
     except BaseException:
         partial.unlink(missing_ok=True)

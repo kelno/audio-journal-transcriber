@@ -243,7 +243,12 @@ class TranscriptionJob(TranscribeBundleJob):
             concatenated = MULTIPLE_TRANSCRIPTS_SEPARATOR.join(transcripts)
 
             # Sync audio_files metadata to reflect current state (e.g. if new
-            # files were added). Preserve any existing per-file transcript models.
+            # files were added). Audio that is listed but not here was archived: it
+            # stays listed, without a model since this transcript lacks its text.
+            present_names = {audio.name for audio in self.bundle.source_audios}
+            archived_names = [f.filename for f in self.bundle.metadata.audio_files if f.filename not in present_names]
+            if archived_names:
+                logger.warning(f"{self.bundle}: the new transcript lacks the text of archived audio: {', '.join(archived_names)}")
             existing_models = {f.filename: f.transcript_model_used for f in self.bundle.metadata.audio_files}
             self.bundle.metadata.audio_files = [
                 AudioFileMeta(
@@ -251,7 +256,7 @@ class TranscriptionJob(TranscribeBundleJob):
                     transcript_model_used=existing_models.get(audio.name, []),
                 )
                 for audio in self.bundle.source_audios
-            ]
+            ] + [AudioFileMeta(filename=name) for name in archived_names]
             self.bundle.write_metadata()
 
             # Write transcript after metadata is updated

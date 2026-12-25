@@ -854,15 +854,14 @@ class TestUnusualBundles:
     ) -> None:
         """The store's drive can fill up too: the audio stays, nothing half written does, and the advice names both drives."""
         bundle_dir = _make_bundle(disk_config, "2026-01-01 10.00 full", {"recording.m4a": b"audio"})
-        real_write_text = Path.write_text
+        real_replace = Path.replace
 
-        def fail_in_the_store(path: Path, data: str, encoding: str | None = None) -> int:
+        def fail_in_the_store(path: Path, target: Path) -> Path:
             if path.parent == bundle_dir:
-                path.touch()
                 raise OSError(errno.ENOSPC, "No space left on device")
-            return real_write_text(path, data, encoding=encoding)
+            return real_replace(path, target)
 
-        monkeypatch.setattr(Path, "write_text", fail_in_the_store)
+        monkeypatch.setattr(Path, "replace", fail_in_the_store)
         files_before = set(bundle_dir.iterdir())
 
         report = _run(disk_config, archive_root, apply=True)

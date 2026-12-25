@@ -481,6 +481,7 @@ class TestTranscribeBundleWriteOperations:
         generic_bundle.metadata.audio_files.append(
             AudioFileMeta(filename="part-two.mp3", transcript_model_used=["other-model"]),
         )
+        generic_bundle.source_audios.append(generic_bundle.get_bundle_dir() / "part-two.mp3")
 
         generic_bundle.set_and_write_transcript("regenerated transcript")
 

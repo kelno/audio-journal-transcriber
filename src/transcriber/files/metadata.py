@@ -47,6 +47,14 @@ class AudioFileMeta(BaseModel):
     transcript_model_used: list[str] = Field(default_factory=list)
 
 
+class UnfinishedMerge(BaseModel):
+    """What a merge into this bundle decided, kept until it is done, so that a second try finishes the same merge."""
+
+    source_bundle_id: BundleId
+    # The name each of the source's audio files has in this bundle, by its name in the source.
+    audio_names: dict[str, str]
+
+
 class Metadata(BaseModel):
     """A bundle metadata is kept in this single database file as YAML data.
 
@@ -65,6 +73,7 @@ class Metadata(BaseModel):
     # sha256[:16] of the effective custom_context.md content. None means the hash
     # has not been computed yet (e.g. metadata written before this field existed).
     summary_context_hash: str | None = None
+    unfinished_merge: UnfinishedMerge | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_serializer("bundle_title_state")
     def serialize_bundle_title_state(self, value: BundleTitleState) -> str:
