@@ -105,7 +105,6 @@ class TestInterpretCommand:
             '{"command_type": "not-a-command", "arguments": {}}',
             '{"command_type": "merge", "arguments": {"unexpected": "value"}}',
             '{"command_type": "merge", "arguments": {"title": "Not allowed"}}',
-            '{"command_type": "merge", "arguments": {"title": null}}',
             '{"command_type": "set_title", "arguments": {}}',
             '{"command_type": "set_title", "arguments": {"title": "   "}}',
         ],
@@ -120,3 +119,30 @@ class TestInterpretCommand:
 
         with pytest.raises(UnexpectedChatClientAnswerException):
             ai_manager.interpret_command("do the thing")
+
+    @pytest.mark.parametrize("empty", ["null", '""', '"  "'])
+    @pytest.mark.parametrize(
+        ("command_type", "arguments"),
+        [(CommandType.MERGE, '{"title": %s}'), (CommandType.SET_TITLE, '{"title": "Planning", "target": %s}')],
+    )
+    def test_ignores_an_extra_argument_without_a_value(
+        self,
+        command_type: CommandType,
+        arguments: str,
+        empty: str,
+        fake_config: TranscribeConfig,
+    ) -> None:
+        """A model filling in every field it knows adds nothing to the command, which would otherwise be asked again forever."""
+        response = f'{{"command_type": "{command_type.value}", "arguments": {arguments % empty}}}'
+        ai_manager = _ai_manager_with_response(response, fake_config)
+
+        assert ai_manager.interpret_command("do the thing").command_type is command_type
+
+    def test_prompt_says_what_a_title_command_without_a_title_is(self, fake_config: TranscribeConfig) -> None:
+        """Without it, the only answer left is an empty title, which is refused at every run."""
+        chat_client = FakeChatClient(response='{"command_type": "unknown", "arguments": {}}')
+        ai_manager = RealAIManager(audio_client=FakeAudioClient(), chat_client=chat_client, config=fake_config)
+
+        _ = ai_manager.interpret_command("set the title")
+
+        assert "gives no title, answer with the UNKNOWN command type" in chat_client.completion_calls[0][-1]["content"]

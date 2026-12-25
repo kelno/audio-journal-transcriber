@@ -61,7 +61,7 @@ A command is bundle-owned derived data. It is interpreted into a typed command a
 
 The internal AI step that maps command text to a supported command type and structured arguments.
 
-Interpretation is a derived job, not an action request. If interpretation fails because the AI response cannot be read or validated, the command remains unresolved so the daemon can try it again. The daemon waits before retrying, and doubles that delay after each unsuccessful processing run up to a maximum of one hour. This avoids repeatedly sending requests in a tight loop. An interpretation that successfully determines that no command is supported becomes a terminal `rejected` resolution.
+Interpretation is a derived job, not an action request. If interpretation fails because the AI response cannot be read or validated, the command remains unresolved so the daemon can try it again. The daemon waits before retrying, and doubles that delay after each unsuccessful processing run up to a maximum of one hour. This avoids repeatedly sending requests in a tight loop. An argument field the command doesn't know is ignored when it is empty, and makes the answer invalid when it has a value, since it may change what the command means. An interpretation that successfully determines that no command is supported becomes a terminal `rejected` resolution.
 
 ## Command resolution
 

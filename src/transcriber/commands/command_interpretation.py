@@ -1,8 +1,8 @@
 """Structured result of interpreting a natural-language command."""
 
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from transcriber.bundle_title import RequestedBundleTitle
 from transcriber.commands.command_type import CommandType
@@ -14,11 +14,32 @@ class StrictCommandModel(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
 
 
-class EmptyCommandArguments(StrictCommandModel):
+def _is_blank(value: object) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+class StrictCommandArguments(StrictCommandModel):
+    """Base for a command's arguments, which forgives undeclared fields as long as they say nothing.
+
+    Models like to fill in every field they know, so a merge may come with `"title": null`. An
+    undeclared field that has a value is still refused, since it may qualify the command
+    (which recording to delete, say) and dropping it would carry out something else.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_blank_undeclared_fields(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        fields = cast("dict[str, object]", value)
+        return {name: field for name, field in fields.items() if name in cls.model_fields or not _is_blank(field)}
+
+
+class EmptyCommandArguments(StrictCommandArguments):
     """Arguments for commands that do not accept structured values."""
 
 
-class SetTitleCommandArguments(StrictCommandModel):
+class SetTitleCommandArguments(StrictCommandArguments):
     """Arguments extracted for a SET_TITLE command."""
 
     title: RequestedBundleTitle

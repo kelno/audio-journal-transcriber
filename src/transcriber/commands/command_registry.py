@@ -23,7 +23,10 @@ def _build_registry() -> dict[CommandType, CommandDefinition]:
             description="Set an explicit title for the current recording.",
             aliases=["title", "name", "set title"],
             execution_policy=CommandExecutionPolicy.LATEST_PENDING,
-            argument_instructions=('Include exactly one string field, "title", containing the requested title'),
+            argument_instructions=(
+                'Include exactly one string field, "title", containing the requested title. '
+                "If the command gives no title, answer with the UNKNOWN command type instead"
+            ),
         ),
         CommandType.UNKNOWN: CommandDefinition(
             command_type=CommandType.UNKNOWN,
