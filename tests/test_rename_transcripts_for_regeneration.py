@@ -183,3 +183,21 @@ def test_invalid_bundle_prevents_all_planned_renames(
 
     assert fake_fs.file_exists(valid_dir / TRANSCRIPT_FILENAME)
     assert fake_fs.get_operations("move") == []
+
+
+def test_bundle_with_archived_audio_keeps_its_transcript(
+    fake_config: TranscribeConfig,
+    fake_fs: FakeFileSystemService,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A redo covers only the audio present, so the archived recording's text would leave the transcript."""
+    store_dir = fake_config.general.store_dir
+    bundle_dir = _create_bundle(store_dir, "partly-archived", {"archived.m4a": ["old-model"], "kept.m4a": ["old-model"]}, fake_fs)
+    fake_fs.delete_file(bundle_dir / "archived.m4a")
+
+    result = prepare_transcript_regeneration(store_dir, target_model="new-model", apply=True, fs_service=fake_fs)
+
+    assert result.eligible == 0
+    assert result.partly_archived == 1
+    assert fake_fs.read_file(bundle_dir / TRANSCRIPT_FILENAME) == "existing transcript"
+    assert "archived.m4a" in capsys.readouterr().out

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import re
+from collections import Counter
 from dataclasses import dataclass
 from enum import Enum, auto
 from hashlib import sha256
@@ -38,6 +39,7 @@ class RenameResult:
     already_current: int
     without_audio: int
     already_pending: int
+    partly_archived: int
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,7 @@ class _BundleStatus(Enum):
     WITHOUT_AUDIO = auto()
     ALREADY_CURRENT = auto()
     ALREADY_PENDING = auto()
+    PARTLY_ARCHIVED = auto()
 
 
 def _archive_model_names(metadata: MetadataFile) -> list[str]:
@@ -143,6 +146,13 @@ def _inspect_bundle(
         print(f"[already pending] {bundle_dir.name}: no {TRANSCRIPT_FILENAME}")
         return _BundleStatus.ALREADY_PENDING
 
+    # A redo transcribes only the audio present, so the archived audio's text would leave the transcript.
+    present_names = {path.name for path in audio_paths}
+    missing_names = [audio_meta.filename for audio_meta in metadata.audio_files if audio_meta.filename not in present_names]
+    if missing_names:
+        print(f"[partly archived] {bundle_dir.name}: bring back {', '.join(missing_names)} first")
+        return _BundleStatus.PARTLY_ARCHIVED
+
     return _PendingRename(
         bundle_name=bundle_dir.name,
         source=transcript_path,
@@ -182,9 +192,7 @@ def prepare_transcript_regeneration(
 
     pending_renames: list[_PendingRename] = []
     scanned = 0
-    already_current = 0
-    without_audio = 0
-    already_pending = 0
+    skipped: Counter[_BundleStatus] = Counter()
 
     for bundle_dir in sorted(
         fs_service.list_directory(store_dir),
@@ -195,14 +203,10 @@ def prepare_transcript_regeneration(
 
         scanned += 1
         inspection = _inspect_bundle(bundle_dir, target_model, fs_service)
-        if inspection is _BundleStatus.WITHOUT_AUDIO:
-            without_audio += 1
-        elif inspection is _BundleStatus.ALREADY_CURRENT:
-            already_current += 1
-        elif inspection is _BundleStatus.ALREADY_PENDING:
-            already_pending += 1
-        else:
+        if isinstance(inspection, _PendingRename):
             pending_renames.append(inspection)
+        else:
+            skipped[inspection] += 1
 
     for pending in pending_renames:
         prefix = "rename" if apply else "dry-run"
@@ -217,9 +221,10 @@ def prepare_transcript_regeneration(
     return RenameResult(
         scanned=scanned,
         eligible=len(pending_renames),
-        already_current=already_current,
-        without_audio=without_audio,
-        already_pending=already_pending,
+        already_current=skipped[_BundleStatus.ALREADY_CURRENT],
+        without_audio=skipped[_BundleStatus.WITHOUT_AUDIO],
+        already_pending=skipped[_BundleStatus.ALREADY_PENDING],
+        partly_archived=skipped[_BundleStatus.PARTLY_ARCHIVED],
     )
 
 
@@ -267,7 +272,8 @@ def main() -> None:
         f"{result.eligible} transcript(s) eligible ({mode}). "
         f"Skipped: {result.already_current} already current, "
         f"{result.without_audio} without retained audio, "
-        f"{result.already_pending} already pending regeneration.",
+        f"{result.already_pending} already pending regeneration, "
+        f"{result.partly_archived} with archived audio to bring back first.",
     )
 
 

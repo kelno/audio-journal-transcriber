@@ -1,6 +1,8 @@
 __pycache__/
 .venv/
 *.log
+# The review script's working copy of transcripts, which are private
+.current_merge_candidates.txt
 config.custom.toml
 *.egg-info
 run_podman.sh
