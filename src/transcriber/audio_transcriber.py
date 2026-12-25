@@ -443,7 +443,7 @@ class AudioTranscriber:
         is_new_audio = not file_is_in_directory_tree(bundle.source_audios[0], store_dir)
         if is_new_audio:
             jobs.append(CreateBundleJob(bundle, dry_run))
-        if not bundle.transcript:
+        if not bundle.has_transcript_text:
             jobs.append(TranscriptionJob(bundle, dry_run))
 
         return jobs
@@ -511,7 +511,7 @@ class AudioTranscriber:
           (custom_context.md) changed since the summary was generated, detected
           via the persisted summary_context_hash.
         """
-        has_transcript = bundle.transcript is not None or any(isinstance(job, TranscriptionJob) for job in existing_jobs)
+        has_transcript = bundle.has_transcript_text or any(isinstance(job, TranscriptionJob) for job in existing_jobs)
         if not has_transcript:
             return False
         if bundle.summary is None:

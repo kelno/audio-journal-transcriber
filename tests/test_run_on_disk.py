@@ -350,6 +350,17 @@ def test_deleted_bundle_leaves_nothing_to_do(store: Store) -> None:
 class TestOddStates:
     """What a hand edit, a sync tool or a silent recording leaves must not stop everything else."""
 
+    def test_empty_transcript_is_transcribed_again(self, store: Store) -> None:
+        """The recording counts as untranscribed everywhere else, so it could never be archived or merged."""
+        store.record(FIRST)
+        assert store.run() == []
+        path = store.bundles()[0].get_bundle_dir() / TRANSCRIPT_FILENAME
+        _ = path.write_text("\n", encoding="utf-8")
+
+        assert store.run() == []
+
+        assert path.read_text(encoding="utf-8") == f"words of {FIRST}"
+
     def test_date_written_without_an_offset(self, store: Store) -> None:
         """A corrected date is usually typed without one; it means the configured time zone."""
         store.record(FIRST)
