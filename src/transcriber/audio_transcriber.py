@@ -101,7 +101,11 @@ class AudioTranscriber:
             )
             if self.config.general.remove_short_files and not self.dry_run:
                 logger.info(f"Removing too short audio file: {e.source_audio}")
-                self.fs_service.delete_file(e.source_audio)
+                try:
+                    self.fs_service.delete_file(e.source_audio)
+                except OSError:
+                    # It is tried again at the next run; the other recordings must not wait for it.
+                    logger.exception(f"Could not remove the too short audio file {e.source_audio}")
             return False
         elif isinstance(e, AbortRemainingBundleJobsException):
             logger.debug(
@@ -481,8 +485,9 @@ class AudioTranscriber:
         if self._should_generate_summary(bundle, existing_jobs):
             jobs.append(SummaryJob(bundle, dry_run))
 
-        # always needs to be done after summary as this relies on summary content
-        if bundle.needs_naming():
+        # The name is made from the summary. A bundle with neither audio nor transcript
+        # will never have one, for example once a silent recording's audio was removed.
+        if bundle.needs_naming() and (bundle.summary is not None or jobs):
             jobs.append(BundleNameJob(bundle, dry_run))
 
         return jobs

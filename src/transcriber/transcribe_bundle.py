@@ -46,7 +46,7 @@ from transcriber.files.text_file import (
     TranscriptFile,
 )
 from transcriber.globals import is_handled_audio_file
-from transcriber.logger import logger
+from transcriber.logger import TRACE, logger
 from transcriber.utils import (
     get_days_since_time,
     get_file_modified_date,
@@ -200,6 +200,11 @@ class TranscribeBundle:
             existing_dir,
             fs_service,
         )
+
+        # A date corrected by hand is usually typed without an offset, and dates with and
+        # without one can't be compared, which would stop the whole run.
+        if metadata.bundle_date.tzinfo is None:
+            metadata.bundle_date = metadata.bundle_date.replace(tzinfo=config.general.timezone)
 
         # Sort audio files chronologically
         source_audios = cls.sort_audio_files_chronologically(source_audios, config, fs_service)
@@ -390,20 +395,16 @@ class TranscribeBundle:
         config: TranscribeConfig,
         fs_service: FileSystemService,
     ) -> list[Path]:
-        """Sort audio files by extracted filename date, or fallback to modification time."""
+        """Sort audio files by the date in their name, or their modification time when it has none.
+
+        The bundle folder's name holds a date too, but the same one for all its files.
+        """
         tz = config.general.timezone
 
-        def get_sort_key(file_path: Path) -> tuple[int, datetime]:
-            # Try to extract date from filename, or from dirname
-            for filename in [file_path.name, file_path.parent.name]:
-                if filename_date := extract_date_from_recording_filename(filename, tz):
-                    return (0, filename_date)  # (0, date) - use filename date
+        def get_recording_date(file_path: Path) -> datetime:
+            return extract_date_from_recording_filename(file_path.name, tz) or get_file_modified_date(file_path, tz, fs_service)
 
-            # Fallback to file modification time
-            mod_date = get_file_modified_date(file_path, tz, fs_service)
-            return (1, mod_date)  # (1, date) - use mod time (secondary sort)
-
-        return sorted(audio_files, key=get_sort_key)
+        return sorted(audio_files, key=get_recording_date)
 
     def assert_source_audios(
         self,
@@ -898,7 +899,8 @@ class TranscribeBundle:
 
         normalized_title = normalize_bundle_title(bundle_title)
         if normalized_title != bundle_title:
-            logger.info(f"Normalized bundle title from [{bundle_title}] to [{normalized_title}]")
+            logger.info(f"{self}: normalized the new title")
+            logger.log(TRACE, f"Normalized bundle title from [{bundle_title}] to [{normalized_title}]")
 
         prefix = self.generate_bundle_name_prefix(self.metadata.bundle_date)
         base_bundle_name = f"{prefix} {normalized_title}"

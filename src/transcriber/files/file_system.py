@@ -243,10 +243,10 @@ class RealFileSystemService(FileSystemService):
             path: Path to the file to read.
 
         Returns:
-            str: The file contents as a UTF-8 string.
+            str: The file contents as a UTF-8 string, without the byte order mark some Windows editors add.
 
         """
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
 
     @override
     def write_file(self, path: Path, content: str) -> None:

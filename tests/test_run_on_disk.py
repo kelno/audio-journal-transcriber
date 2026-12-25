@@ -1,6 +1,8 @@
 """Whole runs on real files: what a run leaves on disk, and what the next one makes of it."""
 
 import contextlib
+import os
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
@@ -11,6 +13,7 @@ from tests.fake_audio_service import FakeAudioService
 from transcriber.actions.action import Action, BundleTarget, DeleteAction, MergeAction, SetTitleAction
 from transcriber.actions.action_request import ActionRequest, HttpActionOrigin
 from transcriber.audio_transcriber import AudioTranscriber
+from transcriber.bundle_title import BundleTitleState
 from transcriber.commands.command_interpretation import (
     ArgumentlessCommandInterpretation,
     CommandInterpretation,
@@ -340,3 +343,85 @@ def test_deleted_bundle_leaves_nothing_to_do(store: Store) -> None:
 
     assert store.run() == []
     assert store.bundles() == []
+
+
+class TestOddStates:
+    """What a hand edit, a sync tool or a silent recording leaves must not stop everything else."""
+
+    def test_date_written_without_an_offset(self, store: Store) -> None:
+        """A corrected date is usually typed without one; it means the configured time zone."""
+        store.record(FIRST)
+        store.record(SECOND)
+        store.ai.chat_down = True
+        store.ai.commands[FIRST] = store.ai.commands[SECOND] = [MERGE]
+        _ = store.run()
+        first = store.bundles()[0]
+        metadata_path = first.get_bundle_dir() / METADATA_FILENAME
+        lines = metadata_path.read_text(encoding="utf-8").splitlines()
+        edited = ["bundle_date: 2026-12-01 08:30:00" if line.startswith("bundle_date") else line for line in lines]
+        _ = metadata_path.write_text("\n".join(edited) + "\n", encoding="utf-8")
+        store.ai.chat_down = False
+
+        assert store.run() == []
+
+        (merged,) = store.bundles()
+        assert merged.get_bundle_date() == datetime(2026, 12, 1, 8, 30, tzinfo=store.config.general.timezone)
+
+    def test_short_recording_that_cannot_be_removed(self, store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The recordings after it are still processed."""
+        store.config.general.min_length_seconds = 10.0
+        store.config.general.remove_short_files = True
+        store.record(FIRST)
+        store.audio.set_audio_duration(store.config.general.input_dir / f"{FIRST}.m4a", 1.0)
+        store.record(SECOND)
+
+        def refuse(path: Path) -> None:
+            raise PermissionError(path)
+
+        monkeypatch.setattr(store.fs, "delete_file", refuse)
+
+        _ = store.run()
+
+        (bundle,) = store.bundles()
+        assert bundle.source_audios[0].stem == SECOND
+        assert bundle.summary is not None
+
+    def test_bundle_whose_silent_audio_was_removed_has_nothing_left_to_do(self, store: Store) -> None:
+        """It can never be named, so trying would fail at every run and end in a warning."""
+        store.record(FIRST)
+        assert store.run() == []
+        (bundle,) = store.bundles()
+        bundle.metadata.bundle_title_state = BundleTitleState.PENDING
+        bundle.write_metadata()
+        for name in (f"{FIRST}.m4a", TRANSCRIPT_FILENAME, SUMMARY_FILENAME):
+            (bundle.get_bundle_dir() / name).unlink()
+
+        assert store.run() == []
+
+    def test_file_saved_with_a_byte_order_mark(self, store: Store) -> None:
+        """Some Windows editors add one, which made the metadata unreadable."""
+        store.record(FIRST)
+        assert store.run() == []
+        metadata_path = store.bundles()[0].get_bundle_dir() / METADATA_FILENAME
+        _ = metadata_path.write_text(metadata_path.read_text(encoding="utf-8"), encoding="utf-8-sig")
+
+        assert len(store.bundles()) == 1
+
+
+def test_undated_recordings_sort_by_when_they_were_made(store: Store) -> None:
+    """The folder's date is the same for all of them, so it can't order them."""
+    store.record(FIRST)
+    assert store.run() == []
+    (bundle,) = store.bundles()
+    recorded_at = datetime(2026, 12, 1, 9, tzinfo=store.config.general.timezone).timestamp()
+    names = ["Voice 3.m4a", "Voice 1.m4a", "Voice 2.m4a"]
+    for name in names:
+        path = bundle.get_bundle_dir() / name
+        _ = path.write_bytes(b"audio")
+        made_at = recorded_at + 60 * int(path.stem.split()[1])
+        os.utime(path, (made_at, made_at))
+    paths = [bundle.get_bundle_dir() / name for name in names]
+
+    ordered = TranscribeBundle.sort_audio_files_chronologically([*paths, *bundle.source_audios], store.config, store.fs)
+
+    assert [path.stem for path in ordered] == [FIRST, "Voice 1", "Voice 2", "Voice 3"]
