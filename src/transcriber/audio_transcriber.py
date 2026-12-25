@@ -163,7 +163,9 @@ class AudioTranscriber:
             # Effects should eventually converge to a bundle with no stale work.
             # This guard turns an accidental mutation/re-derivation cycle into a
             # visible error instead of allowing an infinite update loop.
-            requeue_count = previous_requeues + 1
+            # An action that removed a bundle can't be part of such a cycle, since
+            # bundles run out: a recording continued many times merges as many times.
+            requeue_count = 0 if removed_ids else previous_requeues + 1
             if requeue_count > MAX_REQUEUE_PER_BUNDLE:
                 logger.error(
                     f"Bundle {bundle.bundle_name} re-queued too many times; stopping to avoid a loop.",
