@@ -49,7 +49,7 @@ from transcriber.config import AudioConfig, GeneralConfig, TextConfig, Transcrib
 from transcriber.constants import ARCHIVED_AUDIO_FILENAME, MERGE_FAILED_FILENAME
 from transcriber.exception import AudioTranscriberException
 from transcriber.files import metadata
-from transcriber.files.file_system import RealFileSystemService
+from transcriber.files.file_system import PARTIAL_SUFFIX, RealFileSystemService, write_text_atomically
 from transcriber.transcribe_bundle import AudioRetentionBlocker, TranscribeBundle
 
 if TYPE_CHECKING:
@@ -59,8 +59,6 @@ DEFAULT_OLDER_THAN_DAYS = 30
 ARCHIVE_RECORD_FILENAME = "archive.json"
 # Key of the list of archive records in the frontmatter of a bundle's _archived_audio.md.
 MARKER_ARCHIVES_KEY = "archives"
-# Suffix of a file being written; it only gets its real name once complete.
-PARTIAL_SUFFIX = ".partial"
 COPY_CHUNK_BYTES = 1024 * 1024
 MULTI_AUDIO_FLAG = "--include-multi-audio"
 # PyYAML folds values longer than its line width; paths must stay on one line to be read and searched.
@@ -304,17 +302,6 @@ def _copy_verified(source: Path, destination: Path, tz: ZoneInfo) -> ArchivedFil
     return _describe(destination, source_sha256, tz)
 
 
-def _write_text_atomically(path: Path, text: str) -> None:
-    """Write a whole text file so readers never see it half written."""
-    partial = path.with_name(path.name + PARTIAL_SUFFIX)
-    try:
-        partial.write_text(text, encoding="utf-8")
-        partial.replace(path)
-    except BaseException:
-        partial.unlink(missing_ok=True)
-        raise
-
-
 def _read_archive_record(archive_dir: Path) -> ArchiveRecord | None:
     """Return an archive folder's record, or None if it has none.
 
@@ -330,7 +317,7 @@ def _read_archive_record(archive_dir: Path) -> ArchiveRecord | None:
 
 def _write_archive_record(record: ArchiveRecord) -> None:
     text = json.dumps(asdict(record), indent=2, ensure_ascii=False) + "\n"
-    _write_text_atomically(Path(record.archive_dir) / ARCHIVE_RECORD_FILENAME, text)
+    write_text_atomically(Path(record.archive_dir) / ARCHIVE_RECORD_FILENAME, text)
 
 
 def _make_record(bundle: TranscribeBundle, archive_dir: Path, files: list[ArchivedFile], tz: ZoneInfo) -> ArchiveRecord:
@@ -525,7 +512,7 @@ def _archive_bundle(planned: PlannedBundle, tz: ZoneInfo) -> list[str]:
     record = _make_record(bundle, archive_dir, _merge_files(earlier_files, copied), tz)
     _write_archive_record(record)
     marker_records = _with_record(_read_marker_records(bundle.get_bundle_dir()), record)
-    _write_text_atomically(bundle.get_bundle_dir() / ARCHIVED_AUDIO_FILENAME, _marker_text(marker_records))
+    write_text_atomically(bundle.get_bundle_dir() / ARCHIVED_AUDIO_FILENAME, _marker_text(marker_records))
 
     removable, gone = _find_removable_sources(bundle, identities)
     return gone + _remove_source_audio(removable)

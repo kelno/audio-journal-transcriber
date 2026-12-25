@@ -8,6 +8,24 @@ from typing import override
 from transcriber.config import TranscribeConfig
 from transcriber.constants import DELETED_DIR_NAME
 
+# Added to a file's name while it is being written
+PARTIAL_SUFFIX = ".partial"
+
+
+def write_text_atomically(path: Path, text: str) -> None:
+    """Write a whole text file, or leave the one that was there as it is.
+
+    A transcript can be the only copy of its text, once its audio is archived, so a full disk or
+    a kill in the middle of a write must not cost it.
+    """
+    partial = path.with_name(path.name + PARTIAL_SUFFIX)
+    try:
+        partial.write_text(text, encoding="utf-8")
+        partial.replace(path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
 
 class FileSystemService(ABC):
     """Abstract interface for file system operations."""
@@ -257,7 +275,7 @@ class RealFileSystemService(FileSystemService):
             content: Content to write to the file.
 
         """
-        path.write_text(content, encoding="utf-8")
+        write_text_atomically(path, content)
 
     @override
     def delete_file(self, path: Path) -> None:

@@ -1,6 +1,7 @@
 """Whole runs on real files: what a run leaves on disk, and what the next one makes of it."""
 
 import contextlib
+import errno
 import os
 from datetime import datetime
 from pathlib import Path
@@ -480,3 +481,25 @@ def test_undated_recordings_sort_by_when_they_were_made(store: Store) -> None:
     ordered = TranscribeBundle.sort_audio_files_chronologically([*paths, *bundle.source_audios], store.config, store.fs)
 
     assert [path.stem for path in ordered] == [FIRST, "Voice 1", "Voice 2", "Voice 3"]
+
+
+def test_failed_write_keeps_the_file_that_was_there(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A transcript may be the only copy of its text, so a full disk or a kill must not empty it."""
+    path = store.config.general.store_dir / TRANSCRIPT_FILENAME
+    store.fs.write_file(path, "the only copy")
+    real_open = Path.open
+
+    def full_disk(self: Path, mode: str = "r", *_args: object, **_kwargs: object) -> object:
+        opened = real_open(self, mode, encoding="utf-8")
+        if "w" not in mode:
+            return opened
+        opened.close()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", full_disk)
+        with pytest.raises(OSError, match="No space"):
+            store.fs.write_file(path, "a longer text")
+
+    assert path.read_text(encoding="utf-8") == "the only copy"
+    assert not list(path.parent.glob("*.partial"))
