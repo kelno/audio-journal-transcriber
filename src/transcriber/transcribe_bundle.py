@@ -33,6 +33,7 @@ from transcriber.exception import (
     DuplicateBundleIdException,
     FailedToExtractDateException,
     InvalidBundleException,
+    InvalidCommandFileException,
     InvalidMetadataFileException,
     InvalidSourceAudiosException,
 )
@@ -806,15 +807,20 @@ class TranscribeBundle:
             or stored.unfinished_merge != self.metadata.unfinished_merge
         ):
             return "its metadata lists different recordings"
-        commands_path = bundle_dir / COMMANDS_FILENAME
-        stored_commands = CommandsFile.from_file(commands_path, self.fs_service) if self.fs_service.file_exists(commands_path) else None
-        if self._command_ids(stored_commands) != self._command_ids(self.commands):
-            return "its voice commands are different"
-        return None
+        return self._find_command_change()
 
-    @staticmethod
-    def _command_ids(commands: CommandsFile | None) -> set[str] | None:
-        return None if commands is None else {command.id for command in commands.commands}
+    def _find_command_change(self) -> str | None:
+        """Return how the voice commands on disk differ from those loaded, or None.
+
+        Texts are compared, not IDs, as a command saved without an ID gets a new one at each load.
+        """
+        commands_path = self.get_bundle_dir() / COMMANDS_FILENAME
+        try:
+            stored = CommandsFile.from_file(commands_path, self.fs_service) if self.fs_service.file_exists(commands_path) else None
+        except InvalidCommandFileException:
+            return "its voice commands can't be read"
+        stored_texts, loaded_texts = (None if file is None else [command.text for command in file.commands] for file in (stored, self.commands))
+        return "its voice commands are different" if stored_texts != loaded_texts else None
 
     def reload_edited_content(self) -> None:
         """Take from disk what a person may have changed since this bundle was loaded: its texts and ``keep_forever``."""

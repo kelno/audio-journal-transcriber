@@ -3,6 +3,7 @@
 import contextlib
 import errno
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, override
@@ -527,6 +528,31 @@ class TestMergeFromAnOldLoad:
 
         with pytest.raises(MergeRefusedException, match="changed since it was loaded"):
             _ = merge_bundles(second, first, {first.bundle_id: first, second.bundle_id: second})
+
+    def test_unreadable_commands_are_a_refusal(self, store: Store) -> None:
+        """Nothing changed, so nobody has to inspect anything."""
+        first, second = _two_recordings(store)
+        _ = (first.get_bundle_dir() / COMMANDS_FILENAME).write_text("- {", encoding="utf-8")
+
+        with pytest.raises(MergeRefusedException, match="can't be read"):
+            _ = merge_bundles(second, first, {first.bundle_id: first, second.bundle_id: second})
+
+    @pytest.mark.parametrize("side", [0, 1], ids=["target", "source"])
+    def test_command_without_an_id_is_no_change(self, store: Store, side: int) -> None:
+        """Old files have such commands, which get a new ID at each load."""
+        store.record(FIRST, set_title("First"))
+        store.record(SECOND, set_title("Second"))
+        assert store.run() == []
+        path = store.bundles()[side].get_bundle_dir() / COMMANDS_FILENAME
+        without_id, count = re.subn(r"^- id: \w+\n  ", "- ", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        assert count == 1
+        _ = path.write_text(without_id, encoding="utf-8")
+        first, second = store.bundles()
+
+        merge = _submit_merge(store, second, first)
+        _ = store.run()
+
+        assert store.request(merge).status == "succeeded"
 
     def test_audio_added_during_the_run(self, store: Store) -> None:
         """It isn't in the merge, so it would be deleted with the source's folder."""
