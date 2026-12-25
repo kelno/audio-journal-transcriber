@@ -46,7 +46,7 @@ class TranscribeBundleFactory(Protocol):
             bundle_date: Canonical bundle date, defaulting to the current time.
             transcript_text: Optional transcript content.
             summary_text: Optional summary content.
-            commands: Optional raw command strings.
+            commands: Raw command strings; without any, a bundle with a transcript has an empty commands file.
             commands_resolved: Whether supplied commands start with terminal resolutions.
             transcript_model_used: Optional model name or ordered model names.
             keep_forever: Whether source audio is exempt from deletion.
@@ -91,7 +91,7 @@ def transcribe_bundle_factory(
             bundle_date: Canonical bundle date, defaulting to the current time.
             transcript_text: Optional transcript content.
             summary_text: Optional summary content.
-            commands: Optional raw command strings.
+            commands: Raw command strings; without any, a bundle with a transcript has an empty commands file.
             commands_resolved: Whether supplied commands start with terminal resolutions.
             transcript_model_used: Optional model name or ordered model names.
             keep_forever: Whether source audio is exempt from deletion.
@@ -105,6 +105,8 @@ def transcribe_bundle_factory(
         """
         config = config or fake_config
         bundle_dir = config.general.store_dir / bundle_name
+        if commands is None and transcript_text:
+            commands = []  # what a run leaves once it found no command in the transcript
         fake_fs.create_directory(bundle_dir)
 
         fake_audio_service.set_audio_duration(bundle_dir / audio_filename, 20.0)
@@ -120,7 +122,7 @@ def transcribe_bundle_factory(
             source_audios=[bundle_dir / audio_filename],
             transcript=TranscriptFile(transcript_text) if transcript_text else None,
             summary=SummaryFile(summary_text) if summary_text else None,
-            commands=CommandsFile.from_command_list(commands) if commands else None,
+            commands=CommandsFile.from_command_list(commands) if commands is not None else None,
             fs_service=fake_fs,
             audio_service=fake_audio_service,
             config=config,
@@ -139,7 +141,7 @@ def transcribe_bundle_factory(
 
         bundle.metadata.write(bundle_dir, fake_fs)
 
-        if commands and bundle.commands:
+        if bundle.commands:
             if commands_resolved:
                 for command in bundle.commands.commands:
                     command.resolution = MigratedCommandResolution()

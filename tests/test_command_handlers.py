@@ -747,10 +747,11 @@ class TestMergeActionExecutor:
         fake_audio_service: FakeAudioService,
         transcribe_bundle_factory: TranscribeBundleFactory,
     ) -> None:
-        """A bundle with no audio left has no text to lose, so the guard lets it merge."""
+        """Its transcript has the text of the audio that left, so nothing is lost."""
         target = transcribe_bundle_factory(
             bundle_name="2025-01-15_target",
             audio_filename="Recording 20250115010000.mp3",
+            transcript_text="target transcript",
         )
         fake_fs.delete_file(target.source_audios[0])
         target.source_audios = []
@@ -769,8 +770,7 @@ class TestMergeActionExecutor:
             audio_service=fake_audio_service,
         )
         assert merged_bundle.transcript is not None
-        assert merged_bundle.transcript.text == "source transcript"
-        assert MULTIPLE_TRANSCRIPTS_SEPARATOR not in merged_bundle.transcript.text
+        assert merged_bundle.transcript.text == f"target transcript{MULTIPLE_TRANSCRIPTS_SEPARATOR}source transcript"
 
     def test_explicit_merge_is_refused_while_the_source_has_pending_commands(
         self,

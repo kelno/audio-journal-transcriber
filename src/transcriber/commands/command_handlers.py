@@ -6,6 +6,8 @@ mutation functions remain here until they warrant a dedicated module.
 
 from __future__ import annotations
 
+import itertools
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from transcriber.constants import (
@@ -22,8 +24,6 @@ from transcriber.logger import logger
 from transcriber.transcribe_bundle import BundleCache, TranscribeBundle
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from transcriber.commands.command import Command
     from transcriber.files.file_system import FileSystemService
 
@@ -59,83 +59,80 @@ def _move_additional_entries(source: TranscribeBundle, target: TranscribeBundle)
             source.fs_service.rename_directory(source_item, destination)
 
 
-def _move_audio_to_bundle(source: TranscribeBundle, target: TranscribeBundle) -> None:
-    """Move audio files from source bundle to target bundle.
+def _move_audio_to_bundle(source: TranscribeBundle, target: TranscribeBundle, *, resumed: bool) -> None:
+    """List the source's audio in the target's metadata, then move it there.
+
+    The listing is on disk before the first file moves. Audio a bundle holds without listing it
+    counts as new and makes its transcript be redone, so a merge that stops between two files
+    must not leave any.
 
     Args:
         source: The source bundle containing audio files to move.
         target: The target bundle to receive the audio files.
-
-    Side Effects:
-        - Moves audio files from source to target bundle directory
-        - Appends the source's per-file audio metadata (filenames + transcript models)
-          to the target bundle's in-memory metadata
-
-    Note:
-        This function only mutates in-memory state (audio list + per-file metadata).
-        It does NOT write metadata to disk; the caller is responsible for a single
-        final metadata write once the whole merge is composed. This keeps the target
-        bundle from being persisted in a half-built state.
+        resumed: Whether an earlier merge of these two stopped half way, and may have listed the audio already.
 
     """
     target_bundle_dir = target.get_bundle_dir()
-    # Audio the target lists but no longer holds (archived out of the store)
-    # keeps its name, so a copy brought back later is recognised as listed audio.
-    target_listed_names = frozenset(audio_meta.filename for audio_meta in target.metadata.audio_files)
-
-    moved_audio_paths: list[Path] = []
-    moved_audio_names: dict[str, str] = {}
     for source_audio in source.source_audios:
         if not source.fs_service.file_exists(source_audio):
             msg = f"Audio file not found for merge: {source_audio}"
             raise FileNotFoundError(msg)
 
-        target_audio = _get_collision_free_destination(source_audio, target_bundle_dir, source.fs_service, target_listed_names)
+    # Audio the target lists but no longer holds (archived out of the store)
+    # keeps its name, so a copy brought back later is recognised as listed audio.
+    taken_names = {audio_meta.filename for audio_meta in target.metadata.audio_files}
+    if resumed:
+        taken_names -= {path.name for path in source.source_audios}
 
-        source.fs_service.move_file(source_audio, target_audio)
-        moved_audio_paths.append(target_audio)
-        moved_audio_names[source_audio.name] = target_audio.name
+    destinations: dict[Path, Path] = {}
+    for source_audio in source.source_audios:
+        destination = _get_collision_free_destination(source_audio, target_bundle_dir, source.fs_service, frozenset(taken_names))
+        taken_names.add(destination.name)
+        destinations[source_audio] = destination
 
-    target.source_audios.extend(moved_audio_paths)
-    target.source_audios = TranscribeBundle.sort_audio_files_chronologically(
-        target.source_audios,
-        target.config,
-        target.fs_service,
-    )
-
-    # Associate metadata with the destination chosen for that exact source file.
-    # Inferring the destination from stems is ambiguous once a collision adds a suffix.
-    source_meta_by_final_name: dict[str, AudioFileMeta] = {}
-    for audio_meta in source.metadata.audio_files:
-        new_filename = moved_audio_names.get(audio_meta.filename)
-        if new_filename is None:
-            continue
-        source_meta_by_final_name[new_filename] = AudioFileMeta(
-            filename=new_filename,
-            transcript_model_used=list(audio_meta.transcript_model_used),
+    source_meta_by_name = {audio_meta.filename: audio_meta for audio_meta in source.metadata.audio_files}
+    moved_meta_by_name = {
+        destination.name: AudioFileMeta(
+            filename=destination.name,
+            transcript_model_used=list(source_meta_by_name[path.name].transcript_model_used) if path.name in source_meta_by_name else [],
         )
+        for path, destination in destinations.items()
+    }
+    target_meta_by_name = {audio_meta.filename: audio_meta for audio_meta in target.metadata.audio_files}
 
-    # Preserve existing target metadata for files that were already in target
-    target_meta_by_name = {m.filename: m for m in target.metadata.audio_files}
-
-    # Rebuild audio_files in the same order as the sorted source_audios.
-    present_audio_files = [
-        source_meta_by_final_name.get(path.name) or target_meta_by_name.get(path.name) or AudioFileMeta(filename=path.name)
-        for path in target.source_audios
+    # Sorted where the files are now, since one without a date in its name is dated by its modification time.
+    ordered_audios = [
+        destinations.get(path, path)
+        for path in TranscribeBundle.sort_audio_files_chronologically(
+            [*target.source_audios, *source.source_audios],
+            target.config,
+            target.fs_service,
+        )
     ]
-    target.metadata.audio_files = present_audio_files + _listed_missing_audio(source, target, present_audio_files)
+    present_audio_files = [
+        moved_meta_by_name.get(path.name) or target_meta_by_name.get(path.name) or AudioFileMeta(filename=path.name)
+        for path in ordered_audios
+    ]
+    target.metadata.audio_files = present_audio_files + _listed_missing_audio(source, target, present_audio_files, resumed=resumed)
+    target.write_metadata()
+
+    for source_audio, destination in destinations.items():
+        source.fs_service.move_file(source_audio, destination)
+    target.source_audios = ordered_audios
 
 
 def _listed_missing_audio(
     source: TranscribeBundle,
     target: TranscribeBundle,
     present_audio_files: list[AudioFileMeta],
+    *,
+    resumed: bool,
 ) -> list[AudioFileMeta]:
     """Return the entries of audio both bundles list but no longer hold, to keep listing in the merged bundle.
 
     Such audio was archived on purpose. Keeping it listed lets a
     copy brought back later count as known audio instead of new audio that resets the
-    bundle's transcript.
+    bundle's transcript, and shows that the bundle's text can't be redone from what it holds.
     """
     kept_names = {audio_meta.filename for audio_meta in present_audio_files}
     present_source_names = {path.name for path in source.source_audios}
@@ -147,15 +144,24 @@ def _listed_missing_audio(
     for audio_meta in source.metadata.audio_files:
         if audio_meta.filename in present_source_names:
             continue
-        if audio_meta.filename in kept_names:
+        filename = audio_meta.filename
+        if filename in kept_names:
+            if resumed:
+                continue  # listed, and maybe moved, by the merge that stopped
+            filename = _free_name(filename, kept_names)
             logger.warning(
                 f"Merging {source} into {target}: both list audio named {audio_meta.filename}; "
-                "the source's entry is dropped, so restoring that file from the source's archive needs a new name.",
+                f"the source's is now listed as {filename}, the name to give it when bringing it back from the archive.",
             )
-            continue
-        kept_names.add(audio_meta.filename)
-        missing.append(AudioFileMeta(filename=audio_meta.filename, transcript_model_used=list(audio_meta.transcript_model_used)))
+        kept_names.add(filename)
+        missing.append(AudioFileMeta(filename=filename, transcript_model_used=list(audio_meta.transcript_model_used)))
     return missing
+
+
+def _free_name(filename: str, taken_names: set[str]) -> str:
+    """Return the name with the first number that makes it a new one."""
+    path = Path(filename)
+    return next(name for counter in itertools.count(1) if (name := f"{path.stem}_{counter}{path.suffix}") not in taken_names)
 
 
 def _write_merge_failed_marker(
@@ -175,8 +181,8 @@ def _write_merge_failed_marker(
     content = (
         f"Merge of {source_name} into {target_name} did not complete.\n"
         f"Automatic retry is BLOCKED while this marker is present. HUMAN ACTION REQUIRED: "
-        f"inspect the bundle, fix any inconsistency, then delete {MERGE_FAILED_FILENAME} "
-        f"to allow merging again. Error:\n"
+        f"once what stopped it is gone, delete {MERGE_FAILED_FILENAME} from both bundles, "
+        f"then merge the same two again, which finishes this merge. Error:\n"
         f"{error}\n"
     )
     fs_service.write_file(marker_path, content)
@@ -203,25 +209,38 @@ def _merge_custom_context(source: TranscribeBundle, target: TranscribeBundle) ->
     if not source_ctx:
         return
     target_ctx = target.get_effective_context()
+    if _ends_with_part(target_ctx, source_ctx, "\n\n"):
+        return
     merged = f"{target_ctx}\n\n{source_ctx}" if target_ctx else source_ctx
     target.custom_context = CustomContextFile(merged)
     target.custom_context.write(target.get_bundle_dir(), target.fs_service)
 
 
-def _merge_transcripts(source: TranscribeBundle, target: TranscribeBundle) -> None:
-    target_t = target.transcript
-    source_t = source.transcript
-    if target_t and source_t:
-        merged = target_t.text + MULTIPLE_TRANSCRIPTS_SEPARATOR + source_t.text
-    elif source_t and not target_t:
-        merged = source_t.text  # promote current's transcript
-    elif target_t and not source_t:
-        merged = target_t.text  # keep previous's (no-op, but explicit)
+def _ends_with_part(text: str, part: str, separator: str) -> bool:
+    """Whether a joined text already ends with this part, as after a merge that stopped and is asked for again."""
+    return text == part or text.endswith(separator + part)
+
+
+def _merge_transcripts(source: TranscribeBundle, target: TranscribeBundle) -> bool:
+    """Join the source's transcript to the target's.
+
+    Returns:
+        Whether the target already ended with the source's text, from an earlier merge of these two that stopped half way.
+
+    """
+    if not source.transcript or not source.has_transcript_text:
+        return False
+    source_text = source.transcript.text
+    if not target.transcript or not target.has_transcript_text:
+        merged = source_text  # promote current's transcript
+    elif _ends_with_part(target.transcript.text, source_text, MULTIPLE_TRANSCRIPTS_SEPARATOR):
+        logger.warning(f"{target} already ends with the text of {source}, so it isn't added again")
+        return True
     else:
-        merged = None
-    target.transcript = TranscriptFile(merged) if merged else None
-    if target.transcript:
-        target.transcript.write(target.get_bundle_dir(), target.fs_service)
+        merged = target.transcript.text + MULTIPLE_TRANSCRIPTS_SEPARATOR + source_text
+    target.transcript = TranscriptFile(merged)
+    target.transcript.write(target.get_bundle_dir(), target.fs_service)
+    return False
 
 
 def _merge_commands(source: TranscribeBundle, target: TranscribeBundle) -> None:
@@ -268,8 +287,8 @@ def _write_fail_markers(source: TranscribeBundle, target: TranscribeBundle) -> N
             msg = (
                 f"{owner}: MERGE BLOCKED, a previous merge failed "
                 f"(marker {MERGE_FAILED_FILENAME} present). Automatic retry is disabled; "
-                f"HUMAN ACTION REQUIRED: inspect the bundle, fix any inconsistency, "
-                f"then delete {MERGE_FAILED_FILENAME} to allow merging again."
+                f"HUMAN ACTION REQUIRED: once what stopped it is gone, delete {MERGE_FAILED_FILENAME} "
+                f"from both bundles, then merge the same two again, which finishes that merge."
             )
             logger.error(msg)
             raise MergeBlockedException(msg)
@@ -312,9 +331,6 @@ def merge_refusal_reason(
             recording, and acting on the merged bundle is what they were spoken for.
 
     """
-    # A merged transcript keeps only the text it has, and a bundle with a
-    # transcript is never transcribed again, so the untranscribed side's text
-    # would be lost for good.
     for bundle in (source, target):
         missing = [path.name for path in bundle.source_audios if not bundle.fs_service.file_exists(path)]
         if missing:
@@ -322,6 +338,9 @@ def merge_refusal_reason(
                 f"Merge refused: {bundle} no longer holds {', '.join(missing)}, removed or renamed since it was loaded. "
                 "Merge again from its current state."
             )
+    # A merged transcript keeps only the text it has, and a bundle with a
+    # transcript is never transcribed again, so the untranscribed side's text
+    # would be lost for good.
     untranscribed = [f"{side} {bundle}" for side, bundle in (("source", source), ("target", target)) if bundle.is_untranscribed]
     if untranscribed:
         return (
@@ -332,17 +351,17 @@ def merge_refusal_reason(
     # Commands are interpreted later and act on the bundle that holds them, so
     # a source's pending "delete" or "merge with previous" would act on the
     # whole merged bundle instead of the recording it was spoken in.
-    if not requested_by_source and source.commands and source.commands.has_commands_needing_processing():
+    if not requested_by_source and source.has_unfinished_commands:
         return (
-            f"Merge refused: source {source} has commands not yet carried out, which would then act on the merged bundle. "
+            f"Merge refused: source {source} has voice commands not yet extracted or carried out, which would then act on the merged bundle. "
             "Merge again once its commands are resolved."
         )
     # The same holds for the target's own, spoken before the source joined it: its
     # "delete" would take the source's recording with it, and its "merge" would be
     # dropped as already done, because the source's merge command moves into it.
-    if target.commands and target.commands.has_commands_needing_processing():
+    if target.has_unfinished_commands:
         return (
-            f"Merge refused: target {target} has commands not yet carried out, which would then act on the merged bundle. "
+            f"Merge refused: target {target} has voice commands not yet extracted or carried out, which would then act on the merged bundle. "
             "Merge again once its commands are resolved."
         )
     return None
@@ -412,7 +431,7 @@ def merge_bundles(
     _write_fail_markers(source=source, target=target)
 
     try:
-        _merge_transcripts(source=source, target=target)
+        resumed = _merge_transcripts(source=source, target=target)
         _merge_custom_context(source=source, target=target)
 
         # Clear the summary on every merge so it regenerates for the combined bundle.
@@ -427,17 +446,11 @@ def merge_bundles(
 
         target.invalidate_generated_bundle_title()
         target.metadata.keep_forever = target.metadata.keep_forever or source.metadata.keep_forever
-        # Commit target metadata (without the source audio yet) so a failure below
-        # leaves the source bundle fully intact and retryable.
-        target.write_metadata()
-
-        # Move source-owned files only after the target is committed. These are the
-        # final mutations before source deletion; failure markers make any partial
+        # Move source-owned files only after the target's texts are committed. These are
+        # the final mutations before source deletion; failure markers make any partial
         # filesystem move visible and block an unsafe automatic retry.
+        _move_audio_to_bundle(source=source, target=target, resumed=resumed)
         _move_additional_entries(source=source, target=target)
-        _move_audio_to_bundle(source=source, target=target)
-        # Rebuild target metadata now that the source audio is included, then commit.
-        target.write_metadata()
         # Commands act on the bundle holding them, so they move only once the target is
         # whole: a merge that stops earlier leaves them with the recording they are about.
         _merge_commands(source=source, target=target)

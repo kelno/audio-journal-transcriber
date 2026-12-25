@@ -258,6 +258,9 @@ class TestMergeRequeue:
             transcript_text=source_transcript,
         )
 
+        # Neither recording was searched for commands yet.
+        source.commands = target.commands = None
+
         # prepare ai manager canned answers
         fake_transcriber.ai_manager = fake_ai_manager
         fake_transcriber.ai_manager.raw_commands[source_transcript] = [source_raw_merge_cmd]

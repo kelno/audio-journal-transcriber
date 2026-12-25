@@ -25,7 +25,6 @@ from transcriber.constants import (
     CUSTOM_CONTEXT_FILENAME,
     DEFAULT_CUSTOM_CONTEXT_CONTENT,
     MANAGED_BUNDLE_FILENAMES,
-    MERGE_FAILED_FILENAME,
     METADATA_FILENAME,
     SUMMARY_FILENAME,
     TRANSCRIPT_FILENAME,
@@ -115,12 +114,23 @@ class TranscribeBundle:
 
     @property
     def is_untranscribed(self) -> bool:
-        """Whether the bundle holds audio that no transcript covers yet.
+        """Whether the bundle has audio, here or archived, that no transcript covers.
 
         A bundle with a transcript is never transcribed again, so such a bundle
         must not take part in a merge: the merged transcript would lack its text for good.
         """
-        return bool(self.source_audios) and not self.has_transcript_text
+        return bool(self.source_audios or self.metadata.audio_files) and not self.has_transcript_text
+
+    @property
+    def has_unfinished_commands(self) -> bool:
+        """Whether spoken commands wait to be found in the transcript, or carried out.
+
+        They are only looked for while the bundle holds audio, so an older bundle whose audio
+        left before that has none to wait for.
+        """
+        if self.commands is None:
+            return bool(self.source_audios)
+        return self.commands.has_commands_needing_processing()
 
     @property
     def has_transcript_text(self) -> bool:
@@ -391,11 +401,7 @@ class TranscribeBundle:
         # summary and commands and rebuild them from the audio left, losing the rest.
         listed_audio_filenames = {f.filename for f in self.metadata.audio_files}
         unlisted_audio_filenames = {f.name for f in self.source_audios} - listed_audio_filenames
-        if unlisted_audio_filenames and self.fs_service.file_exists(self.get_bundle_dir() / MERGE_FAILED_FILENAME):
-            # A merge that stopped half way moves audio here before listing it, along with
-            # its text. The marker asks a person to look at the bundle as the merge left it.
-            logger.warning(f"{self}: not redone for its unlisted audio while {MERGE_FAILED_FILENAME} is present")
-        elif unlisted_audio_filenames:
+        if unlisted_audio_filenames:
             logger.info(
                 f"Bundle {self.bundle_name} has audio files its metadata does not list. "
                 f"Listed: {listed_audio_filenames}, not listed: {unlisted_audio_filenames}",
@@ -757,8 +763,8 @@ class TranscribeBundle:
     def write_metadata(self) -> None:
         """Write the metadata, keeping a ``keep_forever`` someone set in the file since it was loaded.
 
-        A run can last minutes over a synced store. The flag is the one value people set in
-        this file, and losing it would let the archiver take the audio.
+        A run can last minutes over a synced store, and losing the flag would let the archiver
+        take the audio. Any other value edited in the file during a run is overwritten.
         """
         if self._read_keep_forever():
             self.metadata.keep_forever = True
