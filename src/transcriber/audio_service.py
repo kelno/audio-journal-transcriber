@@ -1,13 +1,22 @@
 """Abstract audio service for dependency injection."""
 
+import subprocess
+import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import override
 
-from pydub import AudioSegment
+from pydub.exceptions import CouldntDecodeError
 from pydub.utils import which as pydub_which
 
 from transcriber.logger import logger
+
+# The length is measured on a small mono version of the decoded audio, enough to count its seconds.
+_MEASURED_SAMPLE_RATE = 8000
+_MEASURED_BYTES_PER_SECOND = _MEASURED_SAMPLE_RATE * 2
+_READ_CHUNK_BYTES = 1024 * 1024
+# How much of ffmpeg's error output an error message quotes, from its end
+_QUOTED_ERROR_CHARACTERS = 500
 
 
 class AudioService(ABC):
@@ -59,14 +68,33 @@ class RealAudioService(AudioService):
 
     @override
     def get_audio_duration(self, file_path: Path) -> float:
-        """Return audio duration in seconds using pydub.
+        """Return audio duration in seconds by decoding the file with ffmpeg.
 
-        The underlying decoder (pydub/ffmpeg) raises on missing, unsupported, or
-        corrupted files; those exceptions propagate to the caller, which is
-        responsible for logging the affected file path.
+        Decoding it all, rather than trusting the length its header gives, also tells
+        whether the file can be decoded. The decoded audio is counted as it comes and
+        never held: an hour of stereo takes more than a gigabyte.
+
+        Missing, unsupported or corrupted files raise; the caller is responsible for
+        logging the affected file path.
         """
-        audio: AudioSegment = AudioSegment.from_file(str(file_path))
-        duration: float = audio.duration_seconds
+        if not file_path.is_file():
+            raise FileNotFoundError(file_path)
+
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(file_path), "-map", "0:a:0"]
+        command += ["-ac", "1", "-ar", str(_MEASURED_SAMPLE_RATE), "-f", "s16le", "pipe:1"]
+        decoded_bytes = 0
+        # Errors go to a file, since a pipe nobody reads yet would block ffmpeg once full.
+        with tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process:  # noqa: S603 - a fixed command, with no shell
+                assert process.stdout is not None
+                while chunk := process.stdout.read(_READ_CHUNK_BYTES):
+                    decoded_bytes += len(chunk)
+            if process.returncode != 0:
+                _ = errors.seek(0)
+                details = errors.read().decode("utf-8", errors="replace").strip()
+                msg = f"ffmpeg could not decode the file (exit {process.returncode}): {details[-_QUOTED_ERROR_CHARACTERS:]}"
+                raise CouldntDecodeError(msg)
+        duration = decoded_bytes / _MEASURED_BYTES_PER_SECOND
 
         if duration <= 0.0:
             msg = "Audio duration is zero or negative"
