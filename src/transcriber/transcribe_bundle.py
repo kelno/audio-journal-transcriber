@@ -88,7 +88,12 @@ class TranscribeBundle:
         A bundle with a transcript is never transcribed again, so such a bundle
         must not take part in a merge: the merged transcript would lack its text for good.
         """
-        return bool(self.source_audios) and self.transcript is None
+        return bool(self.source_audios) and not self.has_transcript_text
+
+    @property
+    def has_transcript_text(self) -> bool:
+        """Whether the transcript says anything; an empty file is what a write cut short leaves."""
+        return self.transcript is not None and bool(self.transcript.text.strip())
 
     @override
     def __str__(self) -> str:
@@ -511,7 +516,7 @@ class TranscribeBundle:
         if not self.source_audios:
             return AudioRetentionBlocker.NO_AUDIO
         # The audio is the only source of the transcript until the transcript exists.
-        if not self.transcript:
+        if not self.has_transcript_text:
             return AudioRetentionBlocker.NO_TRANSCRIPT
         if self.metadata.keep_forever:
             return AudioRetentionBlocker.KEEP_FOREVER

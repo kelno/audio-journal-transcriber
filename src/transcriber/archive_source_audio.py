@@ -90,6 +90,9 @@ class SkipReason(StrEnum):
     # A pending command may still merge or change this bundle.
     COMMANDS_PENDING = "voice commands still being processed"
     SEVERAL_RECORDINGS = "several recordings"
+    # A bundle renamed on another machine while its audio was archived here: the sync
+    # tool moves what it knew of to the new folder and leaves the note this run wrote.
+    ONLY_ARCHIVE_NOTE = "a folder holding only the archive's note, left by a rename"
 
 
 class InvalidArgumentsError(ValueError):
@@ -203,6 +206,9 @@ _BUNDLE_ERRORS = (
     pydantic.ValidationError,
     yaml.YAMLError,
     OSError,
+    # What reading a damaged or hand-edited file raises, such as text in another encoding.
+    ValueError,
+    TypeError,
 )
 
 
@@ -218,7 +224,7 @@ _NEXT_STEPS: tuple[tuple[type[Exception], str], ...] = (
     (ArchiveVerificationError, "run again; if it fails again, check the archive drive"),
     (OSError, "fix the cause above (drive missing, permissions), then run again: what was already copied is reused"),
 )
-_DISK_FULL_NEXT_STEP = "free space on the archive drive, then run again: what was already copied is reused"
+_DISK_FULL_NEXT_STEP = "free space on the archive drive, or on the store's if that is the full one, then run again: what was already copied is reused"
 _UNREADABLE_NEXT_STEP = "a file of this bundle or of its archive folder could not be read; look at it, then run again"
 
 
@@ -301,8 +307,12 @@ def _copy_verified(source: Path, destination: Path, tz: ZoneInfo) -> ArchivedFil
 def _write_text_atomically(path: Path, text: str) -> None:
     """Write a whole text file so readers never see it half written."""
     partial = path.with_name(path.name + PARTIAL_SUFFIX)
-    partial.write_text(text, encoding="utf-8")
-    partial.replace(path)
+    try:
+        partial.write_text(text, encoding="utf-8")
+        partial.replace(path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 def _read_archive_record(archive_dir: Path) -> ArchiveRecord | None:
@@ -552,6 +562,8 @@ def _plan_bundle(
 ) -> PlannedBundle | SkipReason | BundleError:
     """Inspect one bundle directory without changing anything."""
     try:
+        if [path.name for path in bundle_dir.iterdir()] == [ARCHIVED_AUDIO_FILENAME]:
+            return SkipReason.ONLY_ARCHIVE_NOTE
         bundle = TranscribeBundle.from_existing_directory(bundle_dir, config, RealFileSystemService(config), RealAudioService())
         if reason := _find_skip_reason(bundle, older_than_days, include_multi_audio=include_multi_audio):
             return reason
@@ -600,7 +612,7 @@ def _apply_plan(planned: PlannedBundle, report: ArchiveReport, tz: ZoneInfo) -> 
         report.errors.append(_bundle_error(planned.bundle_name, error))
         if _is_disk_full(error):
             # Every following bundle would fail the same way, each leaving an empty claimed folder.
-            report.stopped_early = "The archive drive is full, so the run stopped there; the bundles after it were not looked at."
+            report.stopped_early = "The archive or store drive is full, so the run stopped there; the bundles after it were not looked at."
             return False
     else:
         report.archived.append(planned)

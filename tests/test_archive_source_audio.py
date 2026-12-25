@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -26,6 +27,7 @@ from transcriber.commands.command_resolution import MigratedCommandResolution
 from transcriber.config import TranscribeConfig
 from transcriber.constants import (
     ARCHIVED_AUDIO_FILENAME,
+    CUSTOM_CONTEXT_FILENAME,
     MERGE_FAILED_FILENAME,
     METADATA_FILENAME,
     SUMMARY_FILENAME,
@@ -536,7 +538,7 @@ class TestFullDisk:
         [error] = report.errors
         assert error.next_step.startswith("free space on the archive drive")
         assert report.stopped_early is not None
-        assert "The archive drive is full, so the run stopped there" in capsys.readouterr().out
+        assert "The archive or store drive is full, so the run stopped there" in capsys.readouterr().out
         assert [path.name for path in archive_root.iterdir()] == ["2026-09-01 10.00 First"]
         assert (second_dir / "second.m4a").exists()
 
@@ -782,3 +784,90 @@ class TestMain:
             archive.main(["--store-dir", str(store_dir), "--archive-dir", str(archive_root), "--timezone", "Europe/Atlantis"])
 
         assert stopped.value.code == archive.EXIT_NOT_STARTED
+
+
+def _save_context_in_a_windows_encoding(bundle_dir: Path) -> None:
+    (bundle_dir / CUSTOM_CONTEXT_FILENAME).write_bytes("Réunion d'équipe".encode("cp1252"))
+
+
+def _cut_transcript_inside_a_letter(bundle_dir: Path) -> None:
+    (bundle_dir / TRANSCRIPT_FILENAME).write_bytes("Voilà".encode()[:-1])
+
+
+class TestUnusualBundles:
+    """Bundles a hand edit, a sync tool or a cut-short write left in an odd state."""
+
+    @pytest.mark.parametrize("damage", [_save_context_in_a_windows_encoding, _cut_transcript_inside_a_letter])
+    def test_unreadable_bundle_does_not_stop_the_others(
+        self,
+        damage: Callable[[Path], None],
+        disk_config: TranscribeConfig,
+        archive_root: Path,
+    ) -> None:
+        """The run archives the bundles around it and reports it, instead of crashing the same way every day."""
+        before = _make_bundle(disk_config, "2026-01-01 10.00 before", {"before.m4a": b"1"})
+        damaged = _make_bundle(disk_config, "2026-01-02 10.00 damaged", {"damaged.m4a": b"2"})
+        after = _make_bundle(disk_config, "2026-01-03 10.00 after", {"after.m4a": b"3"})
+        damage(damaged)
+
+        report = _run(disk_config, archive_root, apply=True)
+
+        assert [error.bundle_name for error in report.errors] == [damaged.name]
+        assert (damaged / "damaged.m4a").exists()
+        assert not (before / "before.m4a").exists()
+        assert not (after / "after.m4a").exists()
+
+    def test_empty_transcript_keeps_the_audio(self, disk_config: TranscribeConfig, archive_root: Path) -> None:
+        """A transcript whose write was cut short holds nothing, so the audio is still the only source."""
+        bundle_dir = _make_bundle(disk_config, "2026-01-01 10.00 cut", {"cut.m4a": b"audio"})
+        (bundle_dir / TRANSCRIPT_FILENAME).write_text("\n", encoding="utf-8")
+
+        report = _run(disk_config, archive_root, apply=True)
+
+        assert (bundle_dir / "cut.m4a").exists()
+        assert report.skipped[archive.SkipReason.NO_TRANSCRIPT] == 1
+
+    def test_folder_left_with_only_the_archive_note_is_not_a_failure(
+        self,
+        disk_config: TranscribeConfig,
+        store_dir: Path,
+        archive_root: Path,
+    ) -> None:
+        """A bundle renamed on another machine while its audio was archived here leaves its old folder with only the note."""
+        bundle_dir = _make_bundle(disk_config, "2026-01-01 10.00 old name", {"recording.m4a": b"audio"})
+        assert not _run(disk_config, archive_root, apply=True).errors
+        shutil.copytree(bundle_dir, store_dir / "2026-01-01 10.00 new name")
+        for path in bundle_dir.iterdir():
+            if path.name != ARCHIVED_AUDIO_FILENAME:
+                path.unlink()
+
+        report = _run(disk_config, archive_root, apply=True)
+
+        assert report.errors == []
+        assert report.skipped[archive.SkipReason.ONLY_ARCHIVE_NOTE] == 1
+
+    def test_failed_note_leaves_no_partial_file_in_the_bundle(
+        self,
+        disk_config: TranscribeConfig,
+        archive_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The store's drive can fill up too: the audio stays, nothing half written does, and the advice names both drives."""
+        bundle_dir = _make_bundle(disk_config, "2026-01-01 10.00 full", {"recording.m4a": b"audio"})
+        real_write_text = Path.write_text
+
+        def fail_in_the_store(path: Path, data: str, encoding: str | None = None) -> int:
+            if path.parent == bundle_dir:
+                path.touch()
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_write_text(path, data, encoding=encoding)
+
+        monkeypatch.setattr(Path, "write_text", fail_in_the_store)
+        files_before = set(bundle_dir.iterdir())
+
+        report = _run(disk_config, archive_root, apply=True)
+
+        assert set(bundle_dir.iterdir()) == files_before
+        assert "store" in report.errors[0].next_step
+        assert report.stopped_early is not None
+        assert "store" in report.stopped_early
