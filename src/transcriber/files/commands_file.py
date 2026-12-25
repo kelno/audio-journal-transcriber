@@ -4,14 +4,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import override
 
+import pydantic
 import yaml
 
 from transcriber.commands.command import Command
 from transcriber.constants import COMMANDS_FILENAME
-from transcriber.exception import InvalidCommandFileException
+from transcriber.exception import InvalidCommandFileException, describe_validation_error
 from transcriber.files.file_system import FileSystemService
 from transcriber.files.text_file import TextFile
-from transcriber.logger import logger
 
 
 @dataclass
@@ -29,10 +29,9 @@ class CommandsFile(TextFile):
     def _parse_yaml_text(self) -> None:
         """Parse YAML text and populate commands.
 
-        If parsing fails, logs a warning and sets commands to empty list.
-
         Raises:
-            InvalidCommandFileException: Unexpected data format
+            InvalidCommandFileException: If the text is not valid YAML, or not a list of commands. The
+                message says where, without quoting the commands, which are the journal's text.
 
         """
         try:
@@ -56,11 +55,18 @@ class CommandsFile(TextFile):
                 )
 
             self.commands = [Command.from_dict(cmd) for cmd in commands_data if isinstance(cmd, dict)]
-        except yaml.YAMLError:
-            logger.error(
-                f"Failed to parse YAML commands: {self.text}.",
-            )
-            raise
+        except yaml.YAMLError as error:
+            mark = error.problem_mark if isinstance(error, yaml.MarkedYAMLError) else None
+            place = f"line {mark.line + 1}" if mark else "unknown place"
+            raise InvalidCommandFileException(
+                command_file=self.file_path or Path("unknown"),
+                error=f"not valid YAML ({place})",
+            ) from None
+        except pydantic.ValidationError as error:
+            raise InvalidCommandFileException(
+                command_file=self.file_path or Path("unknown"),
+                error=describe_validation_error(error),
+            ) from None
 
     @classmethod
     @override

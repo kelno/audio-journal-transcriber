@@ -5,6 +5,16 @@ from typing import TYPE_CHECKING, final
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pydantic
+
+
+def describe_validation_error(error: pydantic.ValidationError) -> str:
+    """Say where the data is wrong and how, without the data, which pydantic's own message quotes."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in details['loc']) or 'top level'}: {details['type']}"
+        for details in error.errors(include_url=False, include_context=False, include_input=False)
+    )
+
 
 class AudioTranscriberException(Exception):
     """Base exception for audio transcriber errors."""

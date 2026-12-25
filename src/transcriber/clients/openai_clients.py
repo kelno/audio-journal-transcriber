@@ -170,13 +170,14 @@ class OpenAIChatClient(ChatCompletionClient):
         )
 
         if len(completion.choices) == 0:
-            msg = f"No choices returned: {completion}"
+            msg = "The chat answer holds no choices"
             logger.error(msg)
             raise ValueError(msg)
 
         content = completion.choices[0].message.content
         if not content:
-            msg = f"Empty content returned: {completion}"
+            # The rest of the answer may quote the journal, as a reasoning model's reasoning does.
+            msg = f"The chat answer is empty (finish reason: {completion.choices[0].finish_reason})"
             logger.error(msg)
             raise ValueError(msg)
 

@@ -143,7 +143,7 @@ We discussed the Q3 roadmap...
         # Assert
         assert result == expected_summary
 
-    @pytest.mark.parametrize("opening_fence", ["```markdown", "```"])
+    @pytest.mark.parametrize("opening_fence", ["```markdown", "```md", "```"])
     def test_get_ai_summary_unwraps_markdown_code_fence(
         self,
         opening_fence: str,
@@ -294,13 +294,15 @@ class TestAIManagerBundleName:
         with pytest.raises(InvalidBundleTitleException, match="empty"):
             ai_manager.get_bundle_name_summary("summary")
 
+    @pytest.mark.parametrize("answer", ["none", "None.", " none", "\nnone\n", "```\nnone\n```", "none\n\n"])
     def test_extract_commands_no_commands(
         self,
+        answer: str,
         fake_config: TranscribeConfig,
     ) -> None:
-        """Test extract_commands function."""
+        """However the model dresses it, "none" is no command."""
         # Arrange
-        fake_chat_client = FakeChatClient("none")
+        fake_chat_client = FakeChatClient(answer)
         fake_audio_client = FakeAudioClient()
         ai_manager = RealAIManager(
             audio_client=fake_audio_client,

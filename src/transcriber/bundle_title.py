@@ -6,7 +6,7 @@ from typing import Annotated
 from pydantic import AfterValidator
 
 from transcriber.exception import InvalidBundleTitleException
-from transcriber.logger import logger
+from transcriber.logger import TRACE, logger
 
 BUNDLE_TITLE_MAX_LENGTH = 60
 
@@ -63,8 +63,6 @@ def normalize_bundle_title(title: str) -> str:
             truncated_title = truncated_title[:last_word_boundary]
 
     truncated_title = truncated_title.rstrip(". ")
-    logger.warning(
-        f"Bundle title exceeds {BUNDLE_TITLE_MAX_LENGTH} characters and was truncated "
-        f"from [{normalized_title}] to [{truncated_title}]",
-    )
+    logger.warning(f"A bundle title of {len(normalized_title)} characters was shortened to {len(truncated_title)}")
+    logger.log(TRACE, f"Bundle title shortened from [{normalized_title}] to [{truncated_title}]")
     return truncated_title

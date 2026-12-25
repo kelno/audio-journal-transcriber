@@ -28,8 +28,7 @@ class TestNormalizeBundleTitle:
 
         assert normalized_title == "This is a very long bundle title that exceeds the maximum"
         assert len(normalized_title) <= BUNDLE_TITLE_MAX_LENGTH
-        assert f"exceeds {BUNDLE_TITLE_MAX_LENGTH} characters and was truncated" in caplog.text
-        assert f"to [{normalized_title}]" in caplog.text
+        assert "was shortened" in caplog.text
 
     def test_hard_cuts_single_long_word(self) -> None:
         """A title without word boundaries still respects the character limit."""

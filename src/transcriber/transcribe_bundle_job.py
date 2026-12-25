@@ -343,7 +343,8 @@ class BundleNameJob(TranscribeBundleJob):
             logger.error(f"{self}: Failed to generate bundle name: {traceback.format_exc()}")
             raise
 
-        logger.info(f"Generated bundle name: {bundle_name}")
+        logger.info(f"{self.bundle}: generated a name")
+        logger.log(TRACE, f"Generated bundle name: {bundle_name}")
         self.bundle.set_and_write_bundle_title(
             bundle_name,
             title_state=BundleTitleState.GENERATED,
@@ -517,9 +518,8 @@ class RunCommandsJob(TranscribeBundleJob):
             if latest is not None and command.id != latest.id:
                 # A newer command of this type replaces this one before either
                 # command creates an action request.
-                logger.info(
-                    f"Skipping superseded {matched_type.value} command: {command.text}",
-                )
+                logger.info(f"Skipping superseded {matched_type.value} command")
+                logger.log(TRACE, f"Skipping superseded {matched_type.value} command: {command.text}")
                 self.bundle.set_command_superseded(command.id)
                 continue
 

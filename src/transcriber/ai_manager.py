@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import override
 
+import pydantic
+
 from transcriber.bundle_title import normalize_bundle_title
 from transcriber.clients.clients import AudioTranscriptionClient, ChatCompletionClient
 from transcriber.commands.command_interpretation import CommandInterpretation, parse_command_interpretation
@@ -14,19 +16,20 @@ from transcriber.config import TranscribeConfig
 from transcriber.exception import (
     EmptyChatClientAnswerException,
     UnexpectedChatClientAnswerException,
+    describe_validation_error,
 )
 from transcriber.logger import TRACE, logger
 
 
-def _unwrap_code_fence(response: str, language: str) -> str:
-    """Remove one optional Markdown fence for the expected response language."""
+def _unwrap_code_fence(response: str, *languages: str) -> str:
+    """Remove one optional Markdown fence, with no language or one of the expected ones."""
     stripped_response = response.strip()
     lines = stripped_response.splitlines()
     if len(lines) < 3 or lines[-1].strip() != "```":
         return stripped_response
 
     opening_fence = lines[0].strip().lower()
-    if opening_fence not in {"```", f"```{language.lower()}"}:
+    if opening_fence not in {"```", *(f"```{language}" for language in languages)}:
         return stripped_response
 
     return "\n".join(lines[1:-1]).strip()
@@ -205,7 +208,7 @@ class RealAIManager(AIManager):
             {transcript}
         """
         raw_summary = self.query_chat_completion(prompt)
-        summary = _unwrap_code_fence(raw_summary, "markdown")
+        summary = _unwrap_code_fence(raw_summary, "markdown", "md")
         logger.debug("get_ai_summary succeeded")
         logger.log(TRACE, f"Summary excerpt: {summary[:160]} [...]")
         return summary
@@ -294,14 +297,14 @@ class RealAIManager(AIManager):
         try:
             response_data: object = json.loads(response)
             return parse_command_interpretation(response_data)
-        except (json.JSONDecodeError, ValueError) as error:
+        except (ValueError, pydantic.ValidationError) as error:
             logger.error(f"LLM returned an unexpected response ({len(raw_response)} characters)")
             logger.log(TRACE, f"LLM returned unexpected response: {raw_response}")
             raise UnexpectedChatClientAnswerException(
                 expected_type="structured command interpretation",
                 actual_answer=raw_response,
-                context=str(error),
-            ) from error
+                context=describe_validation_error(error) if isinstance(error, pydantic.ValidationError) else str(error),
+            ) from None  # its cause would show the answer, which quotes the recording, in the logs
 
     @override
     def extract_raw_commands(self, text: str, bundle_name: str) -> list[str]:
@@ -311,7 +314,6 @@ class RealAIManager(AIManager):
         Delegates to the injected text_client instead of doing HTTP directly.
         """
         logger.debug(f"AIManager Extracting commands for {bundle_name}")
-        commands: list[str] = []
         prompt = f"""
 You're part of an automated pipeline that transcribes personal audio recordings.
 
@@ -390,11 +392,8 @@ Transcript:
 
 Output:
         """
-        response = self.query_chat_completion(prompt)
-        lines = response.splitlines()
-        if len(lines) == 1 and lines[0].lower() == "none":
+        response = _unwrap_code_fence(self.query_chat_completion(prompt), "text")
+        if response.lower().rstrip(".") == "none":
             return []
 
-        commands = [line.strip() for line in lines if line.strip() != ""]
-
-        return commands
+        return [line.strip() for line in response.splitlines() if line.strip()]

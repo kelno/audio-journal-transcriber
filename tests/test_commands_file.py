@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-import yaml
 from pydantic import ValidationError
 
 from tests.fake_file_system import FakeFileSystemService
@@ -169,19 +168,19 @@ class TestCommandsFileSerialization:
         assert cmd_file.commands[1].is_resolved
 
     def test_parse_yaml_invalid_syntax(self) -> None:
-        """Test parsing invalid YAML syntax raises ValueError."""
+        """Test parsing invalid YAML syntax raises an error of its own."""
         invalid_yaml = """- text: play music
   resolution: null
   invalid: [unclosed bracket
 """
-        with pytest.raises(yaml.YAMLError):
+        with pytest.raises(InvalidCommandFileException):
             CommandsFile(text=invalid_yaml)
 
     def test_parse_yaml_invalid_structure_missing_text(self) -> None:
         """Test parsing YAML with missing required 'text' field."""
         yaml_content = """- resolution: null
 """
-        with pytest.raises(ValidationError):
+        with pytest.raises(InvalidCommandFileException, match="text: missing"):
             CommandsFile(text=yaml_content)
 
     def test_parse_yaml_invalid_structure_wrong_type(self) -> None:
@@ -234,7 +233,7 @@ class TestCommandsFileWriteRead:
         assert loaded.commands[2].resolution is None
 
     def test_read_invalid_commands_file(self, fake_fs: FakeFileSystemService) -> None:
-        """Test reading an invalid _commands.md file raises ValueError."""
+        """Test reading an invalid _commands.md file raises an error of its own."""
         bundle_dir = Path("/fake/bundle")
 
         # Write invalid YAML to file
@@ -245,7 +244,7 @@ class TestCommandsFileWriteRead:
 """
         fake_fs.write_file(bundle_dir / "_commands.md", invalid_yaml)
 
-        with pytest.raises(ValidationError):
+        with pytest.raises(InvalidCommandFileException):
             CommandsFile.from_file(bundle_dir / "_commands.md", fake_fs)
 
     def test_read_completely_invalid_yaml(self, fake_fs: FakeFileSystemService) -> None:
@@ -258,7 +257,7 @@ class TestCommandsFileWriteRead:
         fake_fs.write_file(bundle_dir / "_commands.md", invalid_yaml)
 
         # Should raise
-        with pytest.raises(yaml.YAMLError):
+        with pytest.raises(InvalidCommandFileException):
             CommandsFile.from_file(bundle_dir / "_commands.md", fake_fs)
 
 
