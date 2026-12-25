@@ -14,7 +14,7 @@ from transcriber.exception import (
 )
 from transcriber.files.file_system import FileSystemService, RealFileSystemService
 from transcriber.globals import is_handled_audio_file
-from transcriber.transcribe_bundle import BundleCache, TranscribeBundle
+from transcriber.transcribe_bundle import BundleCache, TranscribeBundle, UnreadableBundle
 from transcriber.transcribe_bundle_job import (
     BundleJobs,
     BundleNameJob,
@@ -58,6 +58,9 @@ class AudioTranscriber:
     fs_service: FileSystemService
     audio_service: AudioService
     action_runtime: ActionRuntime
+    # The stored folders the last run couldn't load. Kept apart from the unfinished bundles
+    # that run() returns, because retrying sooner can't repair them.
+    unreadable_bundles: list[UnreadableBundle]
 
     def __init__(
         self,
@@ -75,6 +78,7 @@ class AudioTranscriber:
         self.fs_service = fs_service or RealFileSystemService(config)
         self.audio_service = audio_service or RealAudioService()
         self.action_runtime = action_runtime or ActionRuntime.from_config(config, dry_run=dry_run)
+        self.unreadable_bundles = []
 
     def __post_init__(self) -> None:
         """Initialize the audio transcriber."""
@@ -358,6 +362,7 @@ class AudioTranscriber:
         bundles = self.gather_pending_audio_files(input_dir)
 
         logger.info(f"Gathering bundles from managed store directory: {store_dir}")
+        self.unreadable_bundles = []
         bundles.update(
             TranscribeBundle.gather_existing_bundles(
                 store_dir=store_dir,
@@ -366,6 +371,7 @@ class AudioTranscriber:
                 config=self.config,
                 fs_service=self.fs_service,
                 audio_service=self.audio_service,
+                unreadable=self.unreadable_bundles,
             ),
         )
         return bundles

@@ -4,6 +4,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -12,6 +13,7 @@ import requests
 from tests.bundle_fixtures import TranscribeBundleFactory
 from transcriber.config import ReportConfig, TranscribeConfig
 from transcriber.job_report import EXIT_OK, EXIT_RECORDINGS_STUCK, JobReporter, ReportPayload, build_report
+from transcriber.transcribe_bundle import UnreadableBundle
 from transcriber.transcribe_bundle_job import SummaryJob, UnfinishedBundle
 
 TZ = ZoneInfo("UTC")
@@ -74,6 +76,42 @@ class TestBuildReport:
         report = build_report([unfinished_recorded(10 + day) for day in range(7)], NOW, 7)
         assert report.summary.count(REASON) == 5
         assert "; and 2 more." in report.summary
+
+
+class TestUnreadableBundlesInReport:
+    """Folders the run couldn't load, which no job will ever finish."""
+
+    @staticmethod
+    def _unreadable(days_ago: float | None) -> UnreadableBundle:
+        recorded_at = None if days_ago is None else NOW - timedelta(days=days_ago)
+        return UnreadableBundle(Path("/store/2026 Secret title"), recorded_at, "unreadable folder: InvalidBundleException")
+
+    def test_old_one_fails_the_run(self) -> None:
+        """Otherwise the report says that everything is processed."""
+        report = build_report([], NOW, 7, [self._unreadable(8)])
+        assert report.exit_status == EXIT_RECORDINGS_STUCK
+        assert report.summary == (
+            "1 recording unfinished for more than 7 days: 2026-12-13 12:00, unreadable folder: InvalidBundleException."
+        )
+
+    def test_recent_one_is_counted(self) -> None:
+        """A sync tool may still be bringing its files."""
+        report = build_report([], NOW, 7, [self._unreadable(1)])
+        assert report.exit_status == EXIT_OK
+        assert report.summary == "1 recording unfinished for less than 7 days, retried every hour."
+
+    def test_undated_one_fails_the_run(self) -> None:
+        """Nothing says how long it has waited, and nobody would hear of it otherwise."""
+        report = build_report([], NOW, 7, [self._unreadable(None)])
+        assert report.exit_status == EXIT_RECORDINGS_STUCK
+        assert "no date, unreadable folder" in report.summary
+        assert "Secret title" not in report.summary
+
+    def test_listed_with_the_unfinished_ones_by_date(self, unfinished_recorded: MakeUnfinished) -> None:
+        """The oldest come first, whatever the reason."""
+        report = build_report([unfinished_recorded(9)], NOW, 7, [self._unreadable(8), self._unreadable(10)])
+        dates = [part.split(",")[0][-16:] for part in report.summary.split("; ")]
+        assert dates == ["2026-12-11 12:00", "2026-12-12 12:00", "2026-12-13 12:00"]
 
 
 class RecordingSender:
@@ -157,6 +195,12 @@ class TestJobReporter:
         clock.now += 60
         reporter.after_run([unfinished_recorded(30)], NOW)
         assert [payload["exit_status"] for payload in sender.sent] == [EXIT_OK, EXIT_RECORDINGS_STUCK]
+
+    def test_unreadable_bundles_reach_the_report(self) -> None:
+        """The daemon hands them over beside the unfinished ones."""
+        reporter, sender, _ = make_reporter()
+        reporter.after_run([], NOW, [UnreadableBundle(Path("/store/x"), None, "unreadable folder: InvalidBundleException")])
+        assert sender.sent[0]["exit_status"] == EXIT_RECORDINGS_STUCK
 
     def test_failed_send_is_logged_and_retried_next_run(self, caplog: pytest.LogCaptureFixture) -> None:
         """An unreachable endpoint never stops the daemon, and the report goes out once it is back."""

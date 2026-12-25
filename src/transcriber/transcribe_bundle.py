@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
-from typing import override
+from typing import TYPE_CHECKING, override
 
 import yaml
 
@@ -24,6 +24,7 @@ from transcriber.constants import (
     COMMANDS_FILENAME,
     CUSTOM_CONTEXT_FILENAME,
     DEFAULT_CUSTOM_CONTEXT_CONTENT,
+    MANAGED_BUNDLE_FILENAMES,
     MERGE_FAILED_FILENAME,
     METADATA_FILENAME,
     SUMMARY_FILENAME,
@@ -52,9 +53,13 @@ from transcriber.utils import (
     get_file_modified_date,
 )
 
+if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
 type BundleCache = dict[BundleId, "TranscribeBundle"]
 
 BUNDLE_NAME_PREFIX_FORMAT = "%Y-%m-%d %H.%M"
+BUNDLE_NAME_PREFIX_LENGTH = len("2000-01-01 00.00")
 
 
 class AudioRetentionBlocker(StrEnum):
@@ -64,6 +69,29 @@ class AudioRetentionBlocker(StrEnum):
     NO_TRANSCRIPT = "no transcript yet"
     KEEP_FOREVER = "marked keep forever"
     TOO_RECENT = "too recent"
+
+
+@dataclass(frozen=True)
+class UnreadableBundle:
+    """A stored folder that holds a recording but couldn't be loaded, so no job will finish it.
+
+    The reason is meant to be shown outside the process, so it holds the error's kind only.
+    """
+
+    directory: Path
+    recorded_at: datetime | None  # from the folder's name, the only date left; None when it has none
+    reason: str
+
+    @classmethod
+    def from_error(cls, directory: Path, error: Exception, timezone: "ZoneInfo") -> "UnreadableBundle":
+        """Describe a folder by the error met when loading it."""
+        try:
+            recorded_at = datetime.strptime(directory.name[:BUNDLE_NAME_PREFIX_LENGTH], BUNDLE_NAME_PREFIX_FORMAT).replace(
+                tzinfo=timezone,
+            )
+        except ValueError:
+            recorded_at = None
+        return cls(directory, recorded_at, f"unreadable folder: {type(error).__name__}")
 
 
 @dataclass(eq=False)
@@ -588,6 +616,38 @@ class TranscribeBundle:
         return None
 
     @staticmethod
+    def _holds_recording(directory: Path, fs_service: FileSystemService) -> bool:
+        """Whether a folder has a recording or its texts, unlike the lone note left once its audio is archived."""
+        return any(
+            path.name in MANAGED_BUNDLE_FILENAMES or is_handled_audio_file(path.suffix) for path in fs_service.list_directory(directory)
+        )
+
+    @staticmethod
+    def _load_or_report(
+        directory: Path,
+        dry_run: bool,
+        cleanup_bundle: bool,
+        config: TranscribeConfig,
+        fs_service: FileSystemService,
+        audio_service: AudioService,
+        unreadable: list[UnreadableBundle] | None,
+    ) -> "TranscribeBundle | None":
+        """Load one stored folder, or log why it can't be and add it to `unreadable`, so the others go on."""
+        try:
+            bundle = TranscribeBundle.from_existing_directory(directory, config, fs_service, audio_service)
+            if cleanup_bundle:
+                bundle.cleanup_inconsistencies(dry_run)
+        except Exception as error:
+            if isinstance(error, InvalidBundleException):
+                logger.exception(f"Skipping invalid transcribe bundle {directory}")
+            else:
+                logger.exception(f"Unexpected exception met while gathering bundle {directory}")
+            if unreadable is not None and TranscribeBundle._holds_recording(directory, fs_service):
+                unreadable.append(UnreadableBundle.from_error(directory, error, config.general.timezone))
+            return None
+        return bundle
+
+    @staticmethod
     def gather_existing_bundles(
         store_dir: Path,
         dry_run: bool,
@@ -595,6 +655,7 @@ class TranscribeBundle:
         config: TranscribeConfig,
         fs_service: FileSystemService,
         audio_service: AudioService,
+        unreadable: list[UnreadableBundle] | None = None,
     ) -> BundleCache:
         """Find and load all bundles from the managed store.
 
@@ -605,6 +666,7 @@ class TranscribeBundle:
             config: Application configuration used to interpret each bundle.
             fs_service: Filesystem implementation used for discovery and loading.
             audio_service: Audio implementation attached to loaded bundles.
+            unreadable: Filled with the folders holding a recording that couldn't be loaded.
 
         Returns:
             Valid bundles indexed by their persistent IDs.
@@ -623,20 +685,8 @@ class TranscribeBundle:
                     logger.warning(f"Removing empty directory from managed store: {dir_path}")
                     fs_service.delete_directory(dir_path)
                     continue
-                try:
-                    bundle = TranscribeBundle.from_existing_directory(
-                        dir_path,
-                        config,
-                        fs_service,
-                        audio_service,
-                    )
-                    if cleanup_bundle:
-                        bundle.cleanup_inconsistencies(dry_run)
-                except InvalidBundleException:
-                    logger.exception(f"Skipping invalid transcribe bundle {dir_path}")
-                except Exception:
-                    logger.exception(f"Unexpected exception met while gathering bundle {dir_path}")
-                else:
+                bundle = TranscribeBundle._load_or_report(dir_path, dry_run, cleanup_bundle, config, fs_service, audio_service, unreadable)
+                if bundle is not None:
                     if existing := bundles.get(bundle.bundle_id):
                         raise DuplicateBundleIdException(
                             bundle_id=bundle.bundle_id,

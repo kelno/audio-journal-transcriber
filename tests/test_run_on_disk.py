@@ -23,6 +23,7 @@ from transcriber.commands.command_interpretation import (
 from transcriber.commands.command_type import CommandType
 from transcriber.config import TranscribeConfig
 from transcriber.constants import (
+    ARCHIVED_AUDIO_FILENAME,
     CUSTOM_CONTEXT_FILENAME,
     MERGE_FAILED_FILENAME,
     METADATA_FILENAME,
@@ -406,6 +407,60 @@ class TestOddStates:
         _ = metadata_path.write_text(metadata_path.read_text(encoding="utf-8"), encoding="utf-8-sig")
 
         assert len(store.bundles()) == 1
+
+
+class TestUnreadableBundles:
+    """A folder the run can't load holds a recording nobody is working on, so the run names it."""
+
+    @pytest.fixture
+    def damaged(self, store: Store) -> Path:
+        """Return the folder of a finished recording whose metadata no longer reads."""
+        store.record(FIRST)
+        assert store.run() == []
+        directory = store.bundles()[0].get_bundle_dir()
+        _ = (directory / METADATA_FILENAME).write_text("cut short", encoding="utf-8")
+        return directory
+
+    def test_named_by_the_run_apart_from_the_unfinished_ones(self, store: Store, damaged: Path) -> None:
+        """Retrying can't repair it, so it must not slow down the retries of the others."""
+        assert store.run() == []
+
+        (unreadable,) = store.transcriber.unreadable_bundles
+        assert unreadable.directory == damaged
+        assert unreadable.recorded_at == datetime(2026, 12, 1, 8, 0, tzinfo=store.config.general.timezone)
+        assert unreadable.reason == "unreadable folder: InvalidMetadataFileException"
+
+    def test_forgotten_once_repaired(self, store: Store, damaged: Path) -> None:
+        """Each run starts its list afresh."""
+        _ = store.run()
+        for path in damaged.iterdir():
+            path.unlink()
+
+        _ = store.run()
+
+        assert store.transcriber.unreadable_bundles == []
+
+    def test_folder_without_metadata_counts_when_it_holds_a_recording(self, store: Store) -> None:
+        """A crash between moving the audio and writing the metadata leaves one."""
+        directory = store.config.general.store_dir / "My folder"
+        directory.mkdir()
+        _ = (directory / f"{FIRST}.m4a").write_bytes(b"audio")
+
+        _ = store.run()
+
+        (unreadable,) = store.transcriber.unreadable_bundles
+        assert unreadable.recorded_at is None
+
+    def test_leftover_archive_note_and_other_folders_do_not_count(self, store: Store) -> None:
+        """They hold no recording: the audio is in the archive, or it was never a bundle."""
+        for name, filename in (("2026-12-01 08.00 Gone", ARCHIVED_AUDIO_FILENAME), ("Notes", "ideas.md")):
+            directory = store.config.general.store_dir / name
+            directory.mkdir()
+            _ = (directory / filename).write_text("text", encoding="utf-8")
+
+        _ = store.run()
+
+        assert store.transcriber.unreadable_bundles == []
 
 
 def test_undated_recordings_sort_by_when_they_were_made(store: Store) -> None:

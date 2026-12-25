@@ -12,15 +12,17 @@ Reports are sent when the daemon starts, when the status changes, and otherwise 
 
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from operator import itemgetter
 from zoneinfo import ZoneInfo
 
 import requests
 
 from transcriber.config import ReportConfig
 from transcriber.logger import logger
+from transcriber.transcribe_bundle import UnreadableBundle
 from transcriber.transcribe_bundle_job import UnfinishedBundle
 
 # The report's exit status, in the convention of a scheduled job's exit code
@@ -53,28 +55,38 @@ def _format_days(days: float) -> str:
     return f"{days:g} day{'' if days == 1 else 's'}"
 
 
-def build_report(unfinished: list[UnfinishedBundle], now: datetime, warn_after_days: float) -> JobReport:
+def build_report(
+    unfinished: Sequence[UnfinishedBundle],
+    now: datetime,
+    warn_after_days: float,
+    unreadable: Sequence[UnreadableBundle] = (),
+) -> JobReport:
     """Say whether any recording has waited too long, naming the oldest ones and why.
 
     A recording's wait is counted from its recording date, so it needs no stored state and a
-    restart doesn't reset it. Only dates, job names and error kinds appear, never titles.
+    restart doesn't reset it. One without a date counts as waiting too long, since nobody would
+    hear of it otherwise. Only dates, job names and error kinds appear, never titles.
 
     Args:
         unfinished: The bundles the run left with work.
         now: The current time, timezone-aware.
         warn_after_days: How long a recording may wait before the run counts as failed.
+        unreadable: The stored folders the run couldn't load.
 
     """
     warn_after = timedelta(days=warn_after_days)
     limit = _format_days(warn_after_days)
 
-    def recorded(entry: UnfinishedBundle) -> datetime:
-        bundle_date = entry.bundle.get_bundle_date()
-        return bundle_date if bundle_date.tzinfo is not None else bundle_date.replace(tzinfo=now.tzinfo)
+    def aware(date: datetime) -> datetime:
+        return date if date.tzinfo is not None else date.replace(tzinfo=now.tzinfo)
 
-    entries = sorted(unfinished, key=recorded)
-    overdue = [entry for entry in entries if now - recorded(entry) > warn_after]
-    recent_count = len(entries) - len(overdue)
+    undated = [f"no date, {entry.reason}" for entry in unreadable if entry.recorded_at is None]
+    dated = [(aware(entry.bundle.get_bundle_date()), entry.reason) for entry in unfinished]
+    dated += [(aware(entry.recorded_at), entry.reason) for entry in unreadable if entry.recorded_at is not None]
+    dated.sort(key=itemgetter(0))
+    overdue = [f"{date:%Y-%m-%d %H:%M}, {reason}" for date, reason in dated if now - date > warn_after]
+    recent_count = len(dated) - len(overdue)
+    overdue += undated
 
     if not overdue:
         if recent_count == 0:
@@ -84,8 +96,7 @@ def build_report(unfinished: list[UnfinishedBundle], now: datetime, warn_after_d
             f"{_plural(recent_count, 'recording')} unfinished for less than {limit}, retried every hour.",
         )
 
-    named = "; ".join(f"{recorded(entry):%Y-%m-%d %H:%M}, {entry.reason}" for entry in overdue[:MAX_NAMED_RECORDINGS])
-    parts = [f"{_plural(len(overdue), 'recording')} unfinished for more than {limit}: {named}"]
+    parts = [f"{_plural(len(overdue), 'recording')} unfinished for more than {limit}: {'; '.join(overdue[:MAX_NAMED_RECORDINGS])}"]
     if len(overdue) > MAX_NAMED_RECORDINGS:
         parts.append(f"and {len(overdue) - MAX_NAMED_RECORDINGS} more")
     summary = "; ".join(parts) + "."
@@ -166,9 +177,14 @@ class JobReporter:
             payload["advice"] = list(self._config.advice)
         return payload
 
-    def after_run(self, unfinished: list[UnfinishedBundle], started_at: datetime) -> None:
+    def after_run(
+        self,
+        unfinished: Sequence[UnfinishedBundle],
+        started_at: datetime,
+        unreadable: Sequence[UnreadableBundle] = (),
+    ) -> None:
         """Report the run if a report is due; a report that can't be sent is logged and retried after the next run."""
-        report = build_report(unfinished, datetime.now(tz=self._timezone), self._config.warn_after_days)
+        report = build_report(unfinished, datetime.now(tz=self._timezone), self._config.warn_after_days, unreadable)
         if not self._is_due(report):
             logger.debug(f"Job report not due yet (exit {report.exit_status})")
             return

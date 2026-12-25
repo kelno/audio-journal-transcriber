@@ -48,11 +48,12 @@ def test_continuous_mode_owns_initial_update_and_watcher_lifecycle(
 
 
 def test_each_run_is_handed_to_the_job_reporter(fake_config: TranscribeConfig) -> None:
-    """With reports on, every run's unfinished bundles go to the reporter."""
+    """With reports on, every run's unfinished and unreadable bundles go to the reporter, and only the first are retried."""
     fake_config.report = ReportConfig(url="https://example.org/job-report", token="a-token")  # noqa: S106 - a test value
     raw_transcriber = Mock()
     unfinished = [object()]
     raw_transcriber.run.return_value = unfinished
+    unreadable = raw_transcriber.unreadable_bundles = [object()]
     daemon = TranscriptionDaemon(cast("AudioTranscriber", raw_transcriber), fake_config)
     raw_reporter = Mock(spec=JobReporter)
     daemon.job_reporter = cast("JobReporter", raw_reporter)
@@ -61,6 +62,8 @@ def test_each_run_is_handed_to_the_job_reporter(fake_config: TranscribeConfig) -
 
     raw_reporter.after_run.assert_called_once()
     assert raw_reporter.after_run.call_args.args[0] is unfinished
+    assert raw_reporter.after_run.call_args.args[2] is unreadable
+    assert daemon.state.unprocessed is unfinished
 
 
 def test_reports_stay_off_without_a_url(fake_config: TranscribeConfig) -> None:

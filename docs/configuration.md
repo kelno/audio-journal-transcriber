@@ -76,7 +76,7 @@ In the default continuous mode, the transcriber can report each processing run t
 | `warn_after_days` | `7`                     | How long a recording may stay unfinished before a run counts as failed.                                 |
 | `interval_hours`  | `24`                    | How often a report is sent while the status stays the same.                                             |
 
-A run counts as failed when a recording it couldn't finish was recorded more than `warn_after_days` ago. Counting from the recording date means a short outage of a service the transcriber depends on, such as a transcription server on a PC that is switched off, isn't reported as a failure, and a restart doesn't reset the count. A report is sent after the first run, whenever the status changes, and otherwise at most once per `interval_hours`, so an endpoint that warns at each failed report warns about once per interval while a problem lasts.
+A run counts as failed when a recording it couldn't finish was recorded more than `warn_after_days` ago. Counting from the recording date means a short outage of a service the transcriber depends on, such as a transcription server on a PC that is switched off, isn't reported as a failure, and a restart doesn't reset the count. A bundle folder that can't be read, such as one whose `_metadata.md` is damaged or missing, counts as an unfinished recording, dated by the folder's name; without a date there, it counts as failed at once. A report is sent after the first run, whenever the status changes, and otherwise at most once per `interval_hours`, so an endpoint that warns at each failed report warns about once per interval while a problem lasts.
 
 Each report is a JSON object posted with the token as a bearer token:
 

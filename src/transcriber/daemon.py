@@ -214,7 +214,7 @@ class TranscriptionDaemon:
         started_at = datetime.now(tz=self.timezone)
         self.state.unprocessed = self.transcriber.run()
         if self.job_reporter is not None:
-            self.job_reporter.after_run(self.state.unprocessed, started_at)
+            self.job_reporter.after_run(self.state.unprocessed, started_at, self.transcriber.unreadable_bundles)
 
         # The fallback interval is measured from the end of processing.
         self.state.next_hourly_run = self.clock() + MAX_PROCESSING_INTERVAL
