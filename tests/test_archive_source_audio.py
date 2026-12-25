@@ -34,7 +34,7 @@ from transcriber.constants import (
     TRANSCRIPT_FILENAME,
 )
 from transcriber.files.commands_file import CommandsFile
-from transcriber.files.file_system import RealFileSystemService
+from transcriber.files.file_system import PARTIAL_SUFFIX, RealFileSystemService
 from transcriber.files.metadata import AudioFileMeta, MetadataFile
 
 OLD = 40
@@ -354,7 +354,7 @@ class TestRerunAfterFailure:
         archive_dir = archive_root / "2026-09-01 10.00 Walk"
         archive_dir.mkdir(parents=True)
         (archive_dir / "rec.m4a").write_bytes(b"walk audio")
-        (archive_dir / f"{archive.ARCHIVE_RECORD_FILENAME}{archive.PARTIAL_SUFFIX}").write_text("{", encoding="utf-8")
+        (archive_dir / f"{archive.ARCHIVE_RECORD_FILENAME}{PARTIAL_SUFFIX}").write_text("{", encoding="utf-8")
 
         report = _run(disk_config, archive_root, apply=True)
 

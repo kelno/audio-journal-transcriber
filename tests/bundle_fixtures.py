@@ -142,9 +142,8 @@ def transcribe_bundle_factory(
         bundle.metadata.write(bundle_dir, fake_fs)
 
         if bundle.commands:
-            if commands_resolved:
-                for command in bundle.commands.commands:
-                    command.resolution = MigratedCommandResolution()
+            for command in bundle.commands.commands if commands_resolved else []:
+                command.resolution = MigratedCommandResolution()
             bundle.commands.write(bundle_dir, fake_fs)
 
         fake_fs.write_file(bundle_dir / audio_filename, "Audio")
