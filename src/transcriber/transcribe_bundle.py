@@ -863,6 +863,7 @@ class TranscribeBundle:
         if bundle_path_to != bundle_path_from:
             self.fs_service.rename_directory(bundle_path_from, bundle_path_to)
         self.bundle_name = new_bundle_name
+        self.source_audios = self.get_bundle_audio_paths()
 
         self.metadata.bundle_title_state = title_state
         self.metadata.write(self.get_bundle_dir(), self.fs_service)

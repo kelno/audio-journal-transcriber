@@ -768,6 +768,13 @@ class TestTranscribeBundleRenaming:
         assert metadata.bundle_title_state is BundleTitleState.MANUAL
         assert generic_bundle.needs_naming() is False
 
+    def test_audio_paths_follow_the_renamed_directory(self, generic_bundle: TranscribeBundle, fake_fs: FakeFileSystemService) -> None:
+        """Jobs left in the same run, and a merge requested in the same batch, still find the audio."""
+        generic_bundle.set_and_write_bundle_title("Renamed", title_state=BundleTitleState.MANUAL)
+
+        assert generic_bundle.source_audios == [generic_bundle.get_bundle_dir() / "meeting.mp3"]
+        assert fake_fs.file_exists(generic_bundle.source_audios[0])
+
     def test_set_and_write_bundle_title_rejects_pending_state(
         self,
         generic_bundle: TranscribeBundle,
