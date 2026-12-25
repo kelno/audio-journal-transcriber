@@ -416,17 +416,17 @@ def _preflight_merge_plan(ordered_bundles: Sequence[TranscribeBundle], bundles_c
                 msg = f"Audio file no longer exists: {audio_path}"
                 raise FileNotFoundError(msg)
 
-    _preflight_merge_guard(ordered_bundles)
+    _preflight_merge_guard(ordered_bundles, bundles_cache)
 
 
-def _preflight_merge_guard(ordered_bundles: Sequence[TranscribeBundle]) -> None:
+def _preflight_merge_guard(ordered_bundles: Sequence[TranscribeBundle], bundles_cache: BundleCache) -> None:
     """Apply the merge guard to every merge of the plan before the first one.
 
     The guard runs again in each merge, but a refusal there would stop the plan halfway.
     """
     target = ordered_bundles[0]
     for source in ordered_bundles[1:]:
-        if reason := merge_refusal_reason(source, target, requested_by_source=False):
+        if reason := merge_refusal_reason(source, target, bundles_cache, requested_by_source=False):
             raise RuntimeError(reason)
 
 

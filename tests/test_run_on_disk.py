@@ -414,6 +414,72 @@ class TestInterruptedMerge:
         assert len(merged.metadata.audio_files) == 2
 
 
+class TestAroundAStoppedMerge:
+    """Its record is what lets a second try finish it, so nothing else may take its place."""
+
+    @pytest.fixture
+    def stopped(self, store: Store, monkeypatch: pytest.MonkeyPatch) -> list[TranscribeBundle]:
+        """Return three bundles, after the merge of the second into the first stopped and its markers were deleted."""
+        store.record(THIRD)
+        _ = _two_recordings(store)
+        bundles = store.bundles()
+
+        def move(_source: Path, _destination: Path) -> None:
+            raise KeyboardInterrupt
+
+        _ = _submit_merge(store, bundles[1], bundles[0])
+        with monkeypatch.context() as patch, contextlib.suppress(KeyboardInterrupt):
+            patch.setattr(store.fs, "move_file", move)
+            _ = store.run()
+        for marker in store.config.general.store_dir.glob(f"*/{MERGE_FAILED_FILENAME}"):
+            marker.unlink()
+        return bundles
+
+    @pytest.mark.parametrize(("source", "target"), [(2, 0), (0, 2), (0, 1)], ids=["into it", "from it", "the other way round"])
+    def test_other_merges_wait_for_it(self, store: Store, stopped: list[TranscribeBundle], source: int, target: int) -> None:
+        """The first bundle already holds the second's text, which would end up there twice."""
+        other = _submit_merge(store, stopped[source], stopped[target])
+        _ = store.run()
+        error = store.request(other).error
+        assert error is not None
+        assert error.code == "merge_refused"
+
+        again = _submit_merge(store, stopped[1], stopped[0])
+        after = _submit_merge(store, stopped[2], stopped[0])
+        assert store.run() == []
+
+        assert (store.request(again).status, store.request(after).status) == ("succeeded", "succeeded")
+        (merged,) = store.bundles()
+        assert _text(merged, TRANSCRIPT_FILENAME).split(MULTIPLE_TRANSCRIPTS_SEPARATOR) == [f"words of {name}" for name in (FIRST, SECOND, THIRD)]
+        assert [audio.filename for audio in merged.metadata.audio_files] == [f"{name}.m4a" for name in (FIRST, SECOND, THIRD)]
+
+    def test_deleting_the_other_bundle_gives_it_up(self, store: Store, stopped: list[TranscribeBundle]) -> None:
+        """There is then nothing left to finish, so the first bundle can merge again."""
+        _ = store.submit(DeleteAction(bundle_id=stopped[1].bundle_id))
+        merge = _submit_merge(store, stopped[2], stopped[0])
+        _ = store.run()
+
+        assert store.request(merge).status == "succeeded"
+
+
+def test_merge_is_done_once_its_source_is_removed(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failing to clear its record changes nothing, and a marker would ask to merge a bundle that is gone."""
+    first, second = _two_recordings(store)
+    write = store.fs.write_file
+
+    def disk_full_at_the_end(path: Path, content: str) -> None:
+        if path.name == METADATA_FILENAME and not second.get_bundle_dir().exists():
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(path, content)
+
+    merge = _submit_merge(store, second, first)
+    monkeypatch.setattr(store.fs, "write_file", disk_full_at_the_end)
+    _ = store.run()
+
+    assert store.request(merge).status == "succeeded"
+    assert not list(store.config.general.store_dir.glob(f"*/{MERGE_FAILED_FILENAME}"))
+
+
 class TestMergingRecordingsOfTheSameName:
     """Undated names repeat, so the names listed must tell the two recordings apart, or one's text could be redone without it."""
 

@@ -141,7 +141,8 @@ def _write_merge_failed_marker(
         f"Merge of {source_name} into {target_name} did not complete.\n"
         f"Automatic retry is BLOCKED while this marker is present. HUMAN ACTION REQUIRED: "
         f"once what stopped it is gone, delete {MERGE_FAILED_FILENAME} from both bundles, "
-        f"then merge the same two again, which finishes this merge. Error:\n"
+        f"then merge the same two again, which finishes this merge. If {source_name} is gone, "
+        f"the merge had finished, so just delete {MERGE_FAILED_FILENAME}. Error:\n"
         f"{error}\n"
     )
     fs_service.write_file(marker_path, content)
@@ -264,9 +265,16 @@ def _write_fail_markers(source: TranscribeBundle, target: TranscribeBundle) -> N
     )
 
 
+def _find_unfinished_merge_source(bundle: TranscribeBundle, bundles_cache: BundleCache) -> TranscribeBundle | None:
+    """Return the bundle whose merge into this one stopped half way, unless it is gone and nothing is left to finish."""
+    unfinished = bundle.metadata.unfinished_merge
+    return bundles_cache.get(unfinished.source_bundle_id) if unfinished else None
+
+
 def merge_refusal_reason(
     source: TranscribeBundle,
     target: TranscribeBundle,
+    bundles_cache: BundleCache,
     *,
     requested_by_source: bool,
 ) -> str | None:
@@ -278,12 +286,18 @@ def merge_refusal_reason(
     Args:
         source: Bundle that would be removed after its contents are transferred.
         target: Bundle that would survive.
+        bundles_cache: Loaded bundles indexed by persistent ID.
         requested_by_source: Whether one of the source's own commands asked for
             this merge. Its other pending commands then come from the same
             recording, and acting on the merged bundle is what they were spoken for.
 
     """
     for bundle in (source, target):
+        if (other := _find_unfinished_merge_source(bundle, bundles_cache)) and (bundle, other) != (target, source):
+            return (
+                f"Merge refused: an earlier merge of {other} into {bundle} stopped half way. "
+                "Merge these two again first, which finishes it."
+            )
         missing = [path.name for path in bundle.source_audios if not bundle.fs_service.file_exists(path)]
         if missing:
             return (
@@ -367,7 +381,7 @@ def merge_bundles(
     source.reload_edited_content()
     target.reload_edited_content()
 
-    if reason := merge_refusal_reason(source, target, requested_by_source=requested_by_source):
+    if reason := merge_refusal_reason(source, target, bundles_cache, requested_by_source=requested_by_source):
         logger.error(reason)
         raise MergeRefusedException(reason)
 
@@ -422,8 +436,6 @@ def merge_bundles(
         # Source removed only after the merge is fully committed to the target.
         source.fs_service.delete_directory(source_bundle_dir)
         bundles_cache.pop(source.bundle_id)
-        target.metadata.unfinished_merge = None
-        target.write_metadata()
     except Exception:
         logger.exception(
             f"Merge of {source.bundle_name} into {target.bundle_name} failed; "
@@ -431,7 +443,13 @@ def merge_bundles(
         )
         raise
 
-    # Merge is now done and irreversible: clear the failure marker.
+    # Merge is now done and irreversible: clear its record and the failure marker.
+    target.metadata.unfinished_merge = None
+    try:
+        target.write_metadata()
+    except OSError as error:
+        # Harmless: the record names a bundle that is gone, and the next write drops it.
+        logger.warning(f"{target}: merged, but the record of the merge could not be cleared yet: {error}")
     _remove_merge_failed_marker(target, source.fs_service)
 
     msg = f"Merged bundle {source} into {target}"
