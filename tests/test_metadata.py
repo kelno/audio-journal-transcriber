@@ -10,7 +10,7 @@ from tests.fake_file_system import FakeFileSystemService
 from transcriber.bundle_title import BundleTitleState
 from transcriber.config import TranscribeConfig
 from transcriber.exception import InvalidMetadataFileException
-from transcriber.files.metadata import MetadataFile
+from transcriber.files.metadata import AudioFileMeta, MetadataFile
 
 
 class TestMetadataFileFromInvalidFile:
@@ -41,6 +41,41 @@ class TestMetadataFileFromInvalidFile:
 
         with pytest.raises(ValidationError, match="bundle_id"):
             MetadataFile.from_file(meta_file, fake_fs)
+
+    def test_raises_when_the_frontmatter_is_never_closed(
+        self,
+        fake_fs: FakeFileSystemService,
+    ) -> None:
+        """A file cut short (a full disk, an unfinished copy) is reported as such instead of being half read."""
+        meta_file = Path("/fake/store/2025-01-15_meeting/_metadata.md")
+        fake_fs.write_file(meta_file, "---\nbundle_id: 0123456789abcdef0123456789abcdef\naudio_files:\n- filename: me")
+
+        with pytest.raises(InvalidMetadataFileException):
+            MetadataFile.from_file(meta_file, fake_fs)
+
+
+class TestMetadataFileRoundTrip:
+    """Whatever the recording is called, its bundle's metadata can be read again."""
+
+    @pytest.mark.parametrize("filename", ["Projet --- suite.m4a", "---.m4a", "été --- « suite ».m4a"])
+    def test_audio_filename_may_contain_the_frontmatter_fence(
+        self,
+        filename: str,
+        fake_config: TranscribeConfig,
+        fake_fs: FakeFileSystemService,
+    ) -> None:
+        """A name holding `---` must not end the frontmatter early, which would lose the bundle for every later run."""
+        bundle_dir = fake_config.general.store_dir / "2025-01-15_meeting"
+        metadata = MetadataFile(
+            bundle_id="0123456789abcdef0123456789abcdef",
+            audio_files=[AudioFileMeta(filename=filename)],
+            bundle_date=datetime(2025, 1, 15, 12, tzinfo=fake_config.general.timezone),
+            bundle_title_state=BundleTitleState.PENDING,
+        )
+
+        metadata.write(bundle_dir, fake_fs)
+
+        assert MetadataFile.from_file(bundle_dir / "_metadata.md", fake_fs) == metadata
 
 
 class TestMetadataFileBundleId:

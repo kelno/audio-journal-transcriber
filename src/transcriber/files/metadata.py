@@ -10,22 +10,28 @@ from transcriber.constants import METADATA_FILENAME
 from transcriber.exception import InvalidMetadataFileException
 from transcriber.files.file_system import FileSystemService
 
+FRONTMATTER_FENCE = "---"
+
 
 def extract_frontmatter(text: str) -> str | None:
     """Return the YAML frontmatter of a Markdown text.
+
+    Only a line holding nothing but the fence opens or closes the frontmatter, since a
+    value inside it, such as an audio filename, may hold the same characters.
 
     Args:
         text: The full text, starting with a ``---`` line when it has frontmatter.
 
     Returns:
-        str | None: The frontmatter YAML if found, None otherwise.
+        str | None: The frontmatter YAML, or None when there is none or its closing fence is missing.
 
     """
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 2:
-            _, front, _body = parts
-            return front.strip()
+    first_line, *other_lines = text.split("\n")
+    if first_line.rstrip() != FRONTMATTER_FENCE:
+        return None
+    for index, line in enumerate(other_lines):
+        if line.rstrip() == FRONTMATTER_FENCE:
+            return "\n".join(other_lines[:index]).strip()
     return None
 
 
