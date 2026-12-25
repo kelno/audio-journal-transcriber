@@ -180,7 +180,10 @@ class TranscriptionDaemon:
         triggered: bool = self.work_event.wait(
             timeout=self._seconds_until_next_run(),
         )
-        self.work_event.clear()  # Reset the notification after consuming it
+        if triggered:
+            # Work signalled just after a timed-out wait stays set for the next
+            # wait: clearing it here would leave it to the hourly run.
+            self.work_event.clear()
 
         return triggered
 

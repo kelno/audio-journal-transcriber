@@ -1,6 +1,7 @@
 """Lifecycle tests for the default continuous coordinator."""
 
-from typing import TYPE_CHECKING, cast
+import threading
+from typing import TYPE_CHECKING, cast, override
 from unittest.mock import Mock
 
 import pytest
@@ -66,3 +67,24 @@ def test_reports_stay_off_without_a_url(fake_config: TranscribeConfig) -> None:
     """The default sends nothing anywhere."""
     daemon = TranscriptionDaemon(cast("AudioTranscriber", Mock()), fake_config)
     assert daemon.job_reporter is None
+
+
+class _WorkArrivesAsTheWaitEnds(threading.Event):
+    """An event set by another thread right after a wait gave up."""
+
+    @override
+    def wait(self, timeout: float | None = None) -> bool:
+        if self.is_set():
+            return True
+        self.set()
+        return False
+
+
+def test_work_arriving_as_the_wait_times_out_is_not_lost(fake_config: TranscribeConfig) -> None:
+    """An HTTP request accepted at that moment would otherwise wait for the hourly run."""
+    daemon = TranscriptionDaemon(cast("AudioTranscriber", Mock()), fake_config)
+    daemon.work_event = _WorkArrivesAsTheWaitEnds()
+
+    assert not daemon._wait_for_work()  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+
+    assert daemon._wait_for_work()  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
