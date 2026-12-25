@@ -110,6 +110,7 @@ class TestMergeActionExecutor:
             audio_filename="Recording 20250115010000.mp3",
             transcript_text="transcribed",
             commands=["shared", "only previous"],
+            commands_resolved=True,
         )
         previous_bundle.metadata.bundle_title_state = BundleTitleState.GENERATED
         current_bundle = transcribe_bundle_factory(
@@ -174,15 +175,12 @@ class TestMergeActionExecutor:
             transcript_text="previous transcript",
             summary_text="previous summary",
             commands=[previous_cmd_raw1, previous_cmd_raw2],
-            commands_resolved=False,
+            # A target with pending commands is refused (see TestMergeGuard in test_run_on_disk.py).
+            commands_resolved=True,
             transcript_model_used="model-a",
             keep_forever=True,
         )
-        # Manually resolve only the first command to test mixed states.
-        assert previous_bundle.commands
-        previous_bundle.commands.commands[0].resolution = MigratedCommandResolution()
         previous_bundle_dir = previous_bundle.get_bundle_dir()
-        previous_bundle.commands.write(previous_bundle_dir, fake_fs)
 
         current_audio_filename = "Recording 20250115090000.mp3"
         current_command_raw1 = "merge this"
@@ -248,7 +246,7 @@ class TestMergeActionExecutor:
 
         # Verify resolution states were preserved from source bundles.
         assert commands[0].is_resolved
-        assert commands[1].resolution is None
+        assert commands[1].is_resolved
         # The executor preserves the unresolved merge command; the request
         # lifecycle writes its terminal receipt after mutation succeeds.
         assert commands[2].resolution is None
@@ -555,6 +553,9 @@ class TestMergeActionExecutor:
         bundle_cache = _bundle_cache(current_bundle, previous_bundle)
 
         _execute_previous_merge(current_bundle, fake_config, bundle_cache, current_bundle.commands.commands[0])
+        # The request lifecycle, which this executor test leaves out, records the result.
+        assert previous_bundle.commands
+        previous_bundle.commands.commands[0].resolution = MigratedCommandResolution()
 
         # Model carried over from current since previous had none
         # (previous bundle's file has no model, current bundle's file has ['model-a'])
@@ -1082,6 +1083,8 @@ class TestMergeActionExecutor:
         with pytest.raises(MergeBlockedException):
             _execute_previous_merge(current_bundle, fake_config, bundle_cache, current_bundle.commands.commands[0])
 
+        current_bundle.commands.commands[0].resolution = MigratedCommandResolution()
+
         # A newer bundle merges into its immediate predecessor, which is the failed
         # source (meeting, 09:00). Because the source carries its own marker, this
         # merge is blocked too -- the target-only marker would have missed this.
@@ -1117,6 +1120,7 @@ class TestMergeActionExecutor:
             transcript_model_used=["whisper", "whisper-large"],
             keep_forever=False,
             commands=["merge"],
+            commands_resolved=True,
         )
         current_bundle = transcribe_bundle_factory(
             bundle_name="2025-01-15_meeting",

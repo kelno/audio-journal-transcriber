@@ -15,7 +15,7 @@ from transcriber.actions.action_request import (
 )
 from transcriber.bundle_title import BundleTitleState
 from transcriber.commands.command_handlers import delete_bundle, merge_bundles
-from transcriber.exception import MergeRefusedException
+from transcriber.exception import InvalidBundleTitleException, MergeRefusedException
 from transcriber.logger import logger
 
 if TYPE_CHECKING:
@@ -145,7 +145,8 @@ class BundleActionExecutor:
             action: Bundle identity and validated requested title.
 
         Returns:
-            Success with a changed-bundle effect, or a bounded not-found failure.
+            Success with a changed-bundle effect, or a bounded failure when the
+            bundle is missing or nothing of the title can name a folder.
 
         """
         bundle = self._bundle_cache.get(action.bundle_id)
@@ -153,5 +154,10 @@ class BundleActionExecutor:
             return ActionFailed(
                 error=ActionError(code="bundle_not_found", message="The bundle no longer exists."),
             )
-        bundle.set_and_write_bundle_title(action.title, title_state=BundleTitleState.MANUAL)
+        try:
+            bundle.set_and_write_bundle_title(action.title, title_state=BundleTitleState.MANUAL)
+        except InvalidBundleTitleException:
+            return ActionFailed(
+                error=ActionError(code="invalid_title", message="The title holds no character a folder name can use."),
+            )
         return ActionSucceeded(effects=ActionEffects(changed_bundle_ids=(action.bundle_id,)))

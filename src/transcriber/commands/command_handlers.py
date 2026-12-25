@@ -315,6 +315,13 @@ def merge_refusal_reason(
     # A merged transcript keeps only the text it has, and a bundle with a
     # transcript is never transcribed again, so the untranscribed side's text
     # would be lost for good.
+    for bundle in (source, target):
+        missing = [path.name for path in bundle.source_audios if not bundle.fs_service.file_exists(path)]
+        if missing:
+            return (
+                f"Merge refused: {bundle} no longer holds {', '.join(missing)}, removed or renamed since it was loaded. "
+                "Merge again from its current state."
+            )
     untranscribed = [f"{side} {bundle}" for side, bundle in (("source", source), ("target", target)) if bundle.is_untranscribed]
     if untranscribed:
         return (
@@ -328,6 +335,14 @@ def merge_refusal_reason(
     if not requested_by_source and source.commands and source.commands.has_commands_needing_processing():
         return (
             f"Merge refused: source {source} has commands not yet carried out, which would then act on the merged bundle. "
+            "Merge again once its commands are resolved."
+        )
+    # The same holds for the target's own, spoken before the source joined it: its
+    # "delete" would take the source's recording with it, and its "merge" would be
+    # dropped as already done, because the source's merge command moves into it.
+    if target.commands and target.commands.has_commands_needing_processing():
+        return (
+            f"Merge refused: target {target} has commands not yet carried out, which would then act on the merged bundle. "
             "Merge again once its commands are resolved."
         )
     return None
@@ -377,6 +392,10 @@ def merge_bundles(
         msg = f"Cannot merge bundle {source.bundle_id} into itself"
         raise ValueError(msg)
 
+    # Everything below joins what is in memory and writes it back, so start from the files as they are now.
+    source.reload_edited_content()
+    target.reload_edited_content()
+
     if reason := merge_refusal_reason(source, target, requested_by_source=requested_by_source):
         logger.error(reason)
         raise MergeRefusedException(reason)
@@ -393,7 +412,6 @@ def merge_bundles(
     _write_fail_markers(source=source, target=target)
 
     try:
-        _merge_commands(source=source, target=target)
         _merge_transcripts(source=source, target=target)
         _merge_custom_context(source=source, target=target)
 
@@ -411,7 +429,7 @@ def merge_bundles(
         target.metadata.keep_forever = target.metadata.keep_forever or source.metadata.keep_forever
         # Commit target metadata (without the source audio yet) so a failure below
         # leaves the source bundle fully intact and retryable.
-        target.metadata.write(target_bundle_dir, target.fs_service)
+        target.write_metadata()
 
         # Move source-owned files only after the target is committed. These are the
         # final mutations before source deletion; failure markers make any partial
@@ -419,7 +437,10 @@ def merge_bundles(
         _move_additional_entries(source=source, target=target)
         _move_audio_to_bundle(source=source, target=target)
         # Rebuild target metadata now that the source audio is included, then commit.
-        target.metadata.write(target_bundle_dir, target.fs_service)
+        target.write_metadata()
+        # Commands act on the bundle holding them, so they move only once the target is
+        # whole: a merge that stops earlier leaves them with the recording they are about.
+        _merge_commands(source=source, target=target)
 
         # Source removed only after the merge is fully committed to the target.
         source.fs_service.delete_directory(source_bundle_dir)

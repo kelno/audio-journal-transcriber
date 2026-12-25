@@ -32,9 +32,9 @@ Additional files and directories stored directly inside the current bundle are a
 
 The target title can be replaced after the combined summary is generated, unless it's marked as a "manual" title.
 
-A merge is refused, changing nothing, while either recording has audio but no transcript yet: a bundle with a transcript is never transcribed again, so the merged transcript would lack that recording's text for good. The refusal is recorded as the command's failed result and is not retried, so once both recordings are transcribed, merge them through the HTTP API or `scripts/review_merge_candidates.py`. Other commands spoken in the same recording as the merge move with it and act on the merged bundle.
+A merge is refused, changing nothing, while either recording has audio but no transcript yet: a bundle with a transcript is never transcribed again, so the merged transcript would lack that recording's text for good. It is also refused while the earlier recording has commands of its own not yet carried out, which would act on both. The refusal is recorded as the command's failed result and is not retried, so once the cause is gone, merge them through the HTTP API or `scripts/review_merge_candidates.py`. Other commands spoken in the same recording as the merge move with it and act on the merged bundle.
 
-If a merge fails while processing, `_merge_failed.md` markers block automatic retries. Inspect the affected bundles, correct any inconsistency, and remove the failure marker file to allow retries.
+If a merge fails while processing, `_merge_failed.md` markers block automatic retries. Inspect the affected bundles, correct any inconsistency, and remove the failure marker files to allow merging again, through the HTTP API or the review script: the voice command itself is not repeated. Each bundle's other work goes on meanwhile.
 
 ### Delete the current recording
 

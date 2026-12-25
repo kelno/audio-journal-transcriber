@@ -252,10 +252,7 @@ class TranscriptionJob(TranscribeBundleJob):
                 )
                 for audio in self.bundle.source_audios
             ]
-            self.bundle.metadata.write(
-                self.bundle.get_bundle_dir(),
-                self.bundle.fs_service,
-            )
+            self.bundle.write_metadata()
 
             # Write transcript after metadata is updated
             self.bundle.set_and_write_transcript(concatenated)
@@ -306,7 +303,7 @@ class SummaryJob(TranscribeBundleJob):
         # A summary change invalidates only an AI-generated title. A manual title
         # is an explicit user choice and remains authoritative.
         self.bundle.invalidate_generated_bundle_title()
-        self.bundle.metadata.write(self.bundle.get_bundle_dir(), self.bundle.fs_service)
+        self.bundle.write_metadata()
 
 
 @dataclass
@@ -808,10 +805,14 @@ class RunCommandsJob(TranscribeBundleJob):
         )
         service.acknowledge(request.request_id)
 
-    @staticmethod
-    def _find_command_bundle(command_id: str, bundle_cache: BundleCache) -> TranscribeBundle | None:
-        """Find the bundle that contains this command."""
-        for bundle in bundle_cache.values():
+    def _find_command_bundle(self, command_id: str, bundle_cache: BundleCache) -> TranscribeBundle | None:
+        """Find the bundle whose command file receives this command's result.
+
+        It is this job's own bundle while that still exists. After a merge, the
+        command lives in the bundle that received it.
+        """
+        own_bundle = [self.bundle] if self.bundle.bundle_id in bundle_cache else []
+        for bundle in [*own_bundle, *bundle_cache.values()]:
             if bundle.commands and any(command.id == command_id for command in bundle.commands.commands):
                 return bundle
         return None

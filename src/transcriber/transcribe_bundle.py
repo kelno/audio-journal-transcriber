@@ -6,6 +6,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import override
 
+import yaml
+
 from transcriber.audio_service import AudioService
 from transcriber.bundle_id import BundleId, new_bundle_id
 from transcriber.bundle_title import BundleTitleState, normalize_bundle_title
@@ -22,6 +24,7 @@ from transcriber.constants import (
     COMMANDS_FILENAME,
     CUSTOM_CONTEXT_FILENAME,
     DEFAULT_CUSTOM_CONTEXT_CONTENT,
+    MERGE_FAILED_FILENAME,
     METADATA_FILENAME,
     SUMMARY_FILENAME,
     TRANSCRIPT_FILENAME,
@@ -30,6 +33,7 @@ from transcriber.exception import (
     DuplicateBundleIdException,
     FailedToExtractDateException,
     InvalidBundleException,
+    InvalidMetadataFileException,
     InvalidSourceAudiosException,
 )
 from transcriber.filename_timestamp import extract_date_from_recording_filename
@@ -354,7 +358,11 @@ class TranscribeBundle:
         # summary and commands and rebuild them from the audio left, losing the rest.
         listed_audio_filenames = {f.filename for f in self.metadata.audio_files}
         unlisted_audio_filenames = {f.name for f in self.source_audios} - listed_audio_filenames
-        if unlisted_audio_filenames:
+        if unlisted_audio_filenames and self.fs_service.file_exists(self.get_bundle_dir() / MERGE_FAILED_FILENAME):
+            # A merge that stopped half way moves audio here before listing it, along with
+            # its text. The marker asks a person to look at the bundle as the merge left it.
+            logger.warning(f"{self}: not redone for its unlisted audio while {MERGE_FAILED_FILENAME} is present")
+        elif unlisted_audio_filenames:
             logger.info(
                 f"Bundle {self.bundle_name} has audio files its metadata does not list. "
                 f"Listed: {listed_audio_filenames}, not listed: {unlisted_audio_filenames}",
@@ -415,7 +423,7 @@ class TranscribeBundle:
         logger.info(f"Refreshingbundle {self.bundle_name}")
         self.invalidate_generated_bundle_title()
         if not dry_run:
-            self.metadata.write(self.get_bundle_dir(), self.fs_service)
+            self.write_metadata()
             if self.transcript:
                 self.transcript.unlink(self.get_bundle_dir(), self.fs_service)
             if self.summary:
@@ -695,6 +703,38 @@ class TranscribeBundle:
         """Update the source audio paths."""
         self.source_audios = new_audio_paths or []
 
+    def write_metadata(self) -> None:
+        """Write the metadata, keeping a ``keep_forever`` someone set in the file since it was loaded.
+
+        A run can last minutes over a synced store. The flag is the one value people set in
+        this file, and losing it would let the archiver take the audio.
+        """
+        if self._read_keep_forever():
+            self.metadata.keep_forever = True
+        self.metadata.write(self.get_bundle_dir(), self.fs_service)
+
+    def _read_keep_forever(self) -> bool:
+        """Return the flag as the metadata file has it now; a file that can't be read is about to be replaced."""
+        metadata_path = self.get_bundle_dir() / METADATA_FILENAME
+        if not self.fs_service.file_exists(metadata_path):
+            return False
+        try:
+            return MetadataFile.from_file(metadata_path, self.fs_service).keep_forever
+        except (InvalidMetadataFileException, yaml.YAMLError, ValueError, TypeError) as error:
+            logger.warning(f"{self}: could not read the current metadata before writing it: {type(error).__name__}")
+            return False
+
+    def reload_edited_content(self) -> None:
+        """Take from disk what a person may have changed since this bundle was loaded: its texts and ``keep_forever``."""
+        bundle_dir = self.get_bundle_dir()
+        transcript_path = bundle_dir / TRANSCRIPT_FILENAME
+        context_path = bundle_dir / CUSTOM_CONTEXT_FILENAME
+        has_transcript = self.fs_service.file_exists(transcript_path)
+        has_context = self.fs_service.file_exists(context_path)
+        self.transcript = TranscriptFile.from_file(transcript_path, self.fs_service) if has_transcript else None
+        self.custom_context = CustomContextFile.from_file(context_path, self.fs_service) if has_context else None
+        self.metadata.keep_forever = self.metadata.keep_forever or self._read_keep_forever()
+
     def set_and_write_transcript(
         self,
         transcript: str,
@@ -702,7 +742,7 @@ class TranscribeBundle:
         """Set and write the transcript to memory and disk."""
         for audio_meta in self.metadata.audio_files:
             audio_meta.transcript_model_used = [self.config.audio.model]
-        self.metadata.write(self.get_bundle_dir(), self.fs_service)
+        self.write_metadata()
         self.transcript = TranscriptFile(transcript)
         self.transcript.write(self.get_bundle_dir(), self.fs_service)
 
@@ -712,7 +752,7 @@ class TranscribeBundle:
     ) -> None:
         """Set and write the summary to memory and disk."""
         self.metadata.summary_model_used = self.config.text.model
-        self.metadata.write(self.get_bundle_dir(), self.fs_service)
+        self.write_metadata()
         self.summary = SummaryFile(summary)
         self.summary.write(self.get_bundle_dir(), self.fs_service)
 
@@ -806,7 +846,7 @@ class TranscribeBundle:
     ) -> None:
         """Initialize metadata with multiple files."""
         self.metadata.audio_files = [AudioFileMeta(filename=name) for name in filenames]
-        self.metadata.write(self.get_bundle_dir(), self.fs_service)
+        self.write_metadata()
 
     def init_custom_context(self) -> None:
         """Seed the per-bundle context file so the user has a discoverable place to add summary context.
@@ -828,7 +868,7 @@ class TranscribeBundle:
             self.custom_context.write(self.get_bundle_dir(), self.fs_service)
 
         self.metadata.summary_context_hash = self.compute_context_hash()
-        self.metadata.write(self.get_bundle_dir(), self.fs_service)
+        self.write_metadata()
 
     def set_and_write_bundle_title(
         self,
@@ -871,4 +911,4 @@ class TranscribeBundle:
         self.source_audios = self.get_bundle_audio_paths()
 
         self.metadata.bundle_title_state = title_state
-        self.metadata.write(self.get_bundle_dir(), self.fs_service)
+        self.write_metadata()

@@ -1,0 +1,342 @@
+"""Whole runs on real files: what a run leaves on disk, and what the next one makes of it."""
+
+import contextlib
+from pathlib import Path
+from typing import TYPE_CHECKING, override
+
+import pytest
+
+from tests.fake_ai_manager import FakeAIManager
+from tests.fake_audio_service import FakeAudioService
+from transcriber.actions.action import Action, BundleTarget, DeleteAction, MergeAction, SetTitleAction
+from transcriber.actions.action_request import ActionRequest, HttpActionOrigin
+from transcriber.audio_transcriber import AudioTranscriber
+from transcriber.commands.command_interpretation import (
+    ArgumentlessCommandInterpretation,
+    CommandInterpretation,
+    SetTitleCommandArguments,
+    SetTitleCommandInterpretation,
+)
+from transcriber.commands.command_type import CommandType
+from transcriber.config import TranscribeConfig
+from transcriber.constants import (
+    CUSTOM_CONTEXT_FILENAME,
+    MERGE_FAILED_FILENAME,
+    METADATA_FILENAME,
+    SUMMARY_FILENAME,
+    TRANSCRIPT_FILENAME,
+)
+from transcriber.files.file_system import RealFileSystemService
+from transcriber.transcribe_bundle import TranscribeBundle
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+FIRST = "2026-12-01 08.00.00"
+SECOND = "2026-12-01 09.00.00"
+THIRD = "2026-12-01 10.00.00"
+
+MERGE = ArgumentlessCommandInterpretation(command_type=CommandType.MERGE)
+DELETE = ArgumentlessCommandInterpretation(command_type=CommandType.DELETE)
+
+
+def set_title(title: str) -> CommandInterpretation:
+    """Return the interpretation of a spoken title."""
+    return SetTitleCommandInterpretation(command_type=CommandType.SET_TITLE, arguments=SetTitleCommandArguments(title=title))
+
+
+class ScriptedAIManager(FakeAIManager):
+    """Transcribes each recording as its own name, and finds in it the commands it was given."""
+
+    def __init__(self) -> None:
+        """Start with no commands and every service working."""
+        super().__init__()
+        self.commands: dict[str, list[CommandInterpretation]] = {}
+        self.chat_down: bool = False
+        self.before_summary: Callable[[], None] = lambda: None
+        self.before_interpretation: Callable[[], None] = lambda: None
+
+    @override
+    def transcribe_audio(self, audio_path: Path) -> str:
+        assert audio_path.exists()
+        self.transcribed_files.append(audio_path)
+        return f"words of {audio_path.stem}"
+
+    @override
+    def extract_raw_commands(self, text: str, bundle_name: str) -> list[str]:
+        return [f"{name}#{index}" for name, commands in self.commands.items() if name in text for index in range(len(commands))]
+
+    @override
+    def interpret_command(self, command_string: str) -> CommandInterpretation:
+        if self.chat_down:
+            msg = "the chat model is away"
+            raise TimeoutError(msg)
+        self.before_interpretation()
+        name, index = command_string.split("#")
+        return self.commands[name][int(index)]
+
+    @override
+    def get_ai_summary(self, transcript: str, record_context: str | None = None) -> str:
+        self.before_summary()
+        self.summarized_transcripts.append(transcript)
+        return "a summary"
+
+    @override
+    def get_bundle_name_summary(self, summary: str) -> str:
+        return "Generated"
+
+
+class Store:
+    """A transcriber over real folders, with what the tests ask of it."""
+
+    def __init__(self, config: TranscribeConfig) -> None:
+        """Create the input and store folders."""
+        config.general.input_dir.mkdir()
+        config.general.store_dir.mkdir()
+        self.config: TranscribeConfig = config
+        self.ai: ScriptedAIManager = ScriptedAIManager()
+        self.fs: RealFileSystemService = RealFileSystemService(config)
+        self.audio: FakeAudioService = FakeAudioService()
+        self.transcriber: AudioTranscriber = AudioTranscriber(
+            dry_run=False,
+            ai_manager=self.ai,
+            config=config,
+            fs_service=self.fs,
+            audio_service=self.audio,
+        )
+
+    def record(self, name: str, *commands: CommandInterpretation) -> None:
+        """Drop a recording in the input folder, holding these spoken commands."""
+        path = self.config.general.input_dir / f"{name}.m4a"
+        _ = path.write_bytes(b"audio")
+        self.audio.set_audio_duration(path, 60.0)
+        self.ai.commands[name] = list(commands)
+
+    def run(self) -> list[str]:
+        """Run once and return why each bundle left unfinished is so."""
+        return [unfinished.reason for unfinished in self.transcriber.run()]
+
+    def bundles(self) -> list[TranscribeBundle]:
+        """Return the bundles on disk, oldest first."""
+        loaded = TranscribeBundle.gather_existing_bundles(
+            self.config.general.store_dir,
+            dry_run=True,
+            cleanup_bundle=False,
+            config=self.config,
+            fs_service=self.fs,
+            audio_service=self.audio,
+        )
+        return sorted(loaded.values(), key=lambda bundle: bundle.get_bundle_date())
+
+    def submit(self, action: Action) -> str:
+        """Submit an action as the HTTP API does and return its request ID."""
+        return self.transcriber.action_runtime.service.submit(action, HttpActionOrigin()).request_id
+
+    def request(self, request_id: str) -> ActionRequest:
+        """Return a request's saved state."""
+        request = self.transcriber.action_runtime.service.get_request(request_id)
+        assert request is not None
+        return request
+
+
+@pytest.fixture
+def store(fake_config: TranscribeConfig) -> Store:
+    """An empty store, ready to record into."""
+    return Store(fake_config)
+
+
+def _text(bundle: TranscribeBundle, filename: str) -> str:
+    return (bundle.get_bundle_dir() / filename).read_text(encoding="utf-8")
+
+
+class TestTitleThenMerge:
+    """A title change moves the bundle's folder, and other work can follow in the same run."""
+
+    def test_renamed_bundle_merges_in_the_same_run(self, store: Store) -> None:
+        """Both requests were waiting when the run started, as when they come in during a long one."""
+        store.record(FIRST)
+        store.record(SECOND)
+        assert store.run() == []
+        first, second = store.bundles()
+        _ = store.submit(SetTitleAction(bundle_id=second.bundle_id, title="Renamed"))
+        merge = store.submit(MergeAction(source_bundle_id=second.bundle_id, target=BundleTarget(bundle_id=first.bundle_id)))
+
+        assert store.run() == []
+
+        assert store.request(merge).status == "succeeded"
+        (merged,) = store.bundles()
+        assert [path.stem for path in merged.source_audios] == [FIRST, SECOND]
+
+    @pytest.mark.parametrize("title", ["???", " . "])
+    def test_title_without_a_usable_character_is_a_plain_failure(self, store: Store, title: str) -> None:
+        """Nothing changed, so nobody has to inspect anything, and the recording's summary still comes."""
+        store.record(FIRST, set_title(title))
+
+        assert store.run() == []
+
+        (bundle,) = store.bundles()
+        assert bundle.summary is not None
+        request = store.request(store.submit(SetTitleAction(bundle_id=bundle.bundle_id, title=title)))
+        assert store.run() == []
+        finished = store.request(request.request_id)
+        assert finished.error is not None
+        assert (finished.status, finished.error.code) == ("failed", "invalid_title")
+
+
+class TestMergeGuard:
+    """Merges that would lose something are refused before anything changes."""
+
+    @pytest.mark.parametrize("pending", [DELETE, MERGE])
+    def test_target_with_a_pending_command_is_not_merged_into(self, store: Store, pending: CommandInterpretation) -> None:
+        """The target's own "delete" would take the merged-in recording with it, and its own "merge" would be dropped."""
+        store.record(FIRST, pending)
+        store.record(SECOND)
+        # The first recording's command waits to be interpreted, while the second has none.
+        store.ai.chat_down = True
+        _ = store.run()
+        first = store.bundles()[0]
+        second = next(bundle for bundle in store.bundles() if bundle.bundle_id != first.bundle_id)
+
+        merge = store.submit(MergeAction(source_bundle_id=second.bundle_id, target=BundleTarget(bundle_id=first.bundle_id)))
+        _ = store.run()
+
+        error = store.request(merge).error
+        assert error is not None
+        assert error.code == "merge_refused"
+        assert second.bundle_id in {bundle.bundle_id for bundle in store.bundles()}
+
+    def test_source_audio_gone_since_loading_is_refused_untouched(self, store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A sync tool can remove a file during a run; finding out half way would leave both bundles marked as failed."""
+        store.record(FIRST)
+        store.record(SECOND)
+        assert store.run() == []
+        first, second = store.bundles()
+        merge = store.submit(MergeAction(source_bundle_id=second.bundle_id, target=BundleTarget(bundle_id=first.bundle_id)))
+        gather = store.transcriber.gather_bundles
+
+        def gather_then_lose_audio(input_dir: Path, store_dir: Path) -> dict[str, TranscribeBundle]:
+            bundles = gather(input_dir, store_dir)
+            second.source_audios[0].unlink()
+            return bundles
+
+        monkeypatch.setattr(store.transcriber, "gather_bundles", gather_then_lose_audio)
+        _ = store.run()
+
+        error = store.request(merge).error
+        assert error is not None
+        assert error.code == "merge_refused"
+        assert _text(store.bundles()[0], TRANSCRIPT_FILENAME) == f"words of {FIRST}"
+        assert not list(store.config.general.store_dir.glob(f"*/{MERGE_FAILED_FILENAME}"))
+
+
+class TestInterruptedMerge:
+    """A merge that stopped half way waits for a person, and only the merge does."""
+
+    @pytest.fixture(params=[False, True], ids=["listed in order", "listed in reverse"])
+    def listing(self, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Fix the order folders are listed in, which differs between file systems."""
+        real = RealFileSystemService.list_directory
+
+        def list_directory(fs_service: RealFileSystemService, path: Path) -> list[Path]:
+            return sorted(real(fs_service, path), reverse=bool(request.param))
+
+        monkeypatch.setattr(RealFileSystemService, "list_directory", list_directory)
+
+    @pytest.mark.usefixtures("listing")
+    @pytest.mark.parametrize("stop", [OSError, KeyboardInterrupt], ids=["error", "killed"])
+    def test_both_bundles_go_on_without_it(self, store: Store, monkeypatch: pytest.MonkeyPatch, stop: type[BaseException]) -> None:
+        """The blocked result reaches the source's own command file, and its other commands never act on the target."""
+        store.record(FIRST)
+        store.record(SECOND, MERGE, set_title("Wanted for the second"))
+
+        def stop_there(source: Path, destination: Path) -> None:
+            msg = f"stopped moving {source} to {destination}"
+            raise stop(msg)
+
+        with monkeypatch.context() as patch:
+            # Creating the bundles moves files too, so only the merge's moves are stopped.
+            store.ai.before_interpretation = lambda: patch.setattr(store.fs, "move_file", stop_there)
+            with contextlib.suppress(KeyboardInterrupt):
+                _ = store.run()
+        store.ai.before_interpretation = lambda: None
+
+        _ = store.run()
+        _ = store.run()
+
+        assert store.run() == []
+        first, second = store.bundles()
+        assert first.summary is not None
+        assert second.summary is not None
+        assert "Wanted" not in first.bundle_name
+        assert second.bundle_name.endswith("Wanted for the second")
+
+    def test_target_is_not_redone_from_the_audio_that_had_moved(self, store: Store) -> None:
+        """The marker asks a person to look; a redo meanwhile would drop the text of audio archived earlier."""
+        store.record(FIRST)
+        assert store.run() == []
+        (bundle,) = store.bundles()
+        _ = (bundle.get_bundle_dir() / MERGE_FAILED_FILENAME).write_text("look at me", encoding="utf-8")
+        _ = (bundle.get_bundle_dir() / f"{SECOND}.m4a").write_bytes(b"moved here before the merge stopped")
+
+        assert store.run() == []
+
+        assert _text(bundle, TRANSCRIPT_FILENAME) == f"words of {FIRST}"
+
+
+class TestEditsMadeDuringARun:
+    """A run lasts minutes, and the store is synced: what a person changes meanwhile is kept."""
+
+    def test_keep_forever_set_during_the_summary(self, store: Store) -> None:
+        """Losing it would let the archiver take the audio later."""
+        store.record(FIRST)
+
+        def mark() -> None:
+            (metadata,) = store.config.general.store_dir.glob(f"2*/{METADATA_FILENAME}")
+            _ = metadata.write_text(metadata.read_text(encoding="utf-8").replace("keep_forever: false", "keep_forever: true"), "utf-8")
+
+        store.ai.before_summary = mark
+        assert store.run() == []
+
+        assert store.bundles()[0].metadata.keep_forever
+
+    def test_texts_edited_before_a_merge(self, store: Store) -> None:
+        """The merge joins the texts as they are on disk, not as they were when the run began."""
+        store.record(FIRST)
+        assert store.run() == []
+        (first,) = store.bundles()
+        store.record(SECOND, MERGE)
+
+        def edit() -> None:
+            _ = (first.get_bundle_dir() / TRANSCRIPT_FILENAME).write_text("corrected by hand", encoding="utf-8")
+            _ = (first.get_bundle_dir() / CUSTOM_CONTEXT_FILENAME).write_text("for Alice", encoding="utf-8")
+
+        store.ai.before_interpretation = edit
+        assert store.run() == []
+
+        (merged,) = store.bundles()
+        assert _text(merged, TRANSCRIPT_FILENAME).startswith("corrected by hand")
+        assert f"words of {SECOND}" in _text(merged, TRANSCRIPT_FILENAME)
+        assert "for Alice" in _text(merged, CUSTOM_CONTEXT_FILENAME)
+
+
+def test_many_recordings_continuing_the_same_one_finish_in_one_run(store: Store) -> None:
+    """Each merge removes a bundle, so they can't loop, however many there are."""
+    store.record("2026-12-01 08.00.00")
+    for minute in range(1, 8):
+        store.record(f"2026-12-01 08.{minute:02d}.00", MERGE)
+
+    assert store.run() == []
+
+    (merged,) = store.bundles()
+    assert len(merged.source_audios) == 8
+    assert (merged.get_bundle_dir() / SUMMARY_FILENAME).exists()
+
+
+def test_deleted_bundle_leaves_nothing_to_do(store: Store) -> None:
+    """A spoken delete ends the recording's work without an error."""
+    store.record(THIRD)
+    assert store.run() == []
+    _ = store.submit(DeleteAction(bundle_id=store.bundles()[0].bundle_id))
+
+    assert store.run() == []
+    assert store.bundles() == []

@@ -76,7 +76,7 @@ An explicit merge target uses:
 }
 ```
 
-A merge fails with the error code `merge_refused`, changing nothing, while either bundle has audio but no transcript yet, or while the source still has voice commands not carried out, which would otherwise act on the whole merged bundle. Submit it again once the cause is gone; `scripts/review_merge_candidates.py` applies the same check to every merge of a plan before the first one.
+A merge fails with the error code `merge_refused`, changing nothing, while either bundle has audio but no transcript yet, while either still has voice commands not carried out, which would otherwise act on the whole merged bundle, or when some of their audio disappeared since the run began. A title with no character a folder name can use fails with `invalid_title`. Submit it again once the cause is gone; `scripts/review_merge_candidates.py` applies the same check to every merge of a plan before the first one.
 
 ## Read status
 
